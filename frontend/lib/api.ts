@@ -12,6 +12,7 @@ import {
   uuid,
   type PendingAction,
 } from "./offlineStore";
+import { notifyRequestSms } from "./sms";
 import type {
   AttendanceReport,
   AuditEntry,
@@ -203,7 +204,7 @@ function projectGuestCreate(body: unknown): Guest | null {
     extensions: [],
     createdAt: now,
     createdBy: user?.name || user?.username || "",
-    housing: housingForBed(String(payload.bedId || ""), getCachedSnapshot()?.bootstrap || null),
+    housing: housingForBed(String(payload.bedId || ""), getCachedSnapshot(getStoredUser()?.id)?.bootstrap || null),
   };
 }
 
@@ -234,7 +235,7 @@ function projectMutation(path: string, method: string, body: unknown): unknown {
       updated.statusLabel = GUEST_STATUS_LABELS.extended;
       const sameHousing = payload.sameHousing !== false;
       if (!sameHousing) {
-        const housing = housingForBed(String(payload.newBedId || ""), getCachedSnapshot()?.bootstrap || null);
+        const housing = housingForBed(String(payload.newBedId || ""), getCachedSnapshot(getStoredUser()?.id)?.bootstrap || null);
         if (housing) updated.housing = housing;
       }
       updated.extensions = [
@@ -271,14 +272,20 @@ function projectMutation(path: string, method: string, body: unknown): unknown {
 }
 
 /** استجابة صناعية دون إنترنت: احفظ الإجراء في الطابور + طبّق الأثر محلياً */
-async function offlineFallback<T>(path: string, options: RequestOptions): Promise<T> {
+async function offlineFallback<T>(path: string, options: RequestOptions, idempotencyKey?: string): Promise<T> {
   const method = (options.method || "POST").toUpperCase();
   let body = options.body ?? null;
   const projected = projectMutation(path, method, body);
   if (projected && typeof projected === "object" && "id" in (projected as Record<string, unknown>)) {
     body = { ...(body as Record<string, unknown>), localId: (projected as { id: string }).id };
   }
-  queuePendingAction({ path, method, body, label: offlineActionLabel(path, method) });
+  queuePendingAction({
+    path,
+    method,
+    body,
+    label: offlineActionLabel(path, method),
+    idempotencyKey: idempotencyKey || uuid(),
+  });
   return (projected ?? { ok: true, queued: true }) as T;
 }
 
@@ -332,29 +339,46 @@ export async function replayPendingActions(): Promise<number> {
   let processed = 0;
   for (; processed < queued.length; processed++) {
     const action = queued[processed];
+    // تباعد أسّي: لا نعيد المحاولة قبل موعدها حتى لا نُغرق الخادم.
+    if (action.nextAttemptAt && action.nextAttemptAt > new Date().toISOString()) break;
     try {
       const res = await nativeRequest(`${baseUrl()}${action.path}`, {
         method: action.method || "POST",
         body: action.body,
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Idempotency-Key": action.idempotencyKey || action.id,
+        },
         timeoutMs: 45000,
       });
-      // نجاح: نطبع النتيجة على الذاكرة المحلية. رفض محدد (غير 429/401): نُسقطه
-      // حتى لا يتكرر الإرسال. 429/401/خطأ شبكة: نتوقف ونُبقي الباقي للدورة التالية.
       if (res.ok) {
         replayApply(action, res.data);
-      } else if (res.status === 429 || res.status === 401) {
-        break;
-      } else {
-        replayApply(action, null);
+        continue;
       }
-    } catch {
+      // أخطاء عابرة (شبكة/تحميل/توكن/تعارض): نُبقي الإجراء ونعيد لاحقاً.
+      if (res.status === 429 || res.status === 401 || res.status === 409 || res.status >= 500) {
+        recordRetry(queued, processed, `status=${res.status}`);
+        break;
+      }
+      // رفض دائم (بيانات غير صالحة/صلاحية): نُسقط الأثر المتفائل ونتابع.
+      replayApply(action, null);
+    } catch (err) {
+      recordRetry(queued, processed, err instanceof Error ? err.message : String(err));
       break;
     }
   }
   const remaining = queued.slice(processed);
   setPendingActions(remaining);
-  return processed - remaining.length;
+  return processed;
+}
+
+function recordRetry(queued: PendingAction[], index: number, reason: string) {
+  const action = { ...queued[index] };
+  action.attempts = (Number(action.attempts) || 0) + 1;
+  action.lastError = reason;
+  const delayMs = Math.min(5000 * 2 ** Math.min(action.attempts, 7), 5 * 60_000);
+  action.nextAttemptAt = new Date(Date.now() + delayMs).toISOString();
+  queued[index] = action;
 }
 
 export function pendingActionsSnapshot(): PendingAction[] {
@@ -371,18 +395,25 @@ type RequestOptions = {
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const base = baseUrl();
   if (!base) throw new Error("لم يُضبط عنوان الخادم — تحقق من إعدادات الاتصال");
+  const isMutation = isMutationMethod(options.method);
+  // مفتاح واحد لكل عملية: يُرسل مع المحاولة الأولى ثم يُعاد نفسه عند إعادة
+  // المحاولة من الطابور حتى لا تُنفَّذ العملية مرتين على الخادم.
+  const idempotencyKey = isMutation ? uuid() : null;
   const send = async (token: string | null) =>
     nativeRequest(`${base}${path}`, {
       method: options.method || "GET",
       body: options.body,
       timeoutMs: options.timeoutMs ?? 60000,
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+      },
     });
 
   // العمل دون إنترنت: أي طفرة (إضافة/تعديل/حذف) تُدرج في الطابور وتُنفَّذ
   // تلقائياً فور عودة الاتصال، مع استجابة صناعية فورية لتستمر الواجهة بالعمل.
-  if (isMutationMethod(options.method) && typeof navigator !== "undefined" && !navigator.onLine) {
-    return offlineFallback<T>(path, options);
+  if (isMutation && typeof navigator !== "undefined" && !navigator.onLine) {
+    return offlineFallback<T>(path, options, idempotencyKey || undefined);
   }
   let res: { status: number; ok: boolean; data: unknown };
   try {
@@ -394,7 +425,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     }
   } catch (err) {
     // انقطاع الشبكة أثناء طفرة إلى الخادم: ادخِلها الطابور أيضاً.
-    if (isMutationMethod(options.method)) return offlineFallback<T>(path, options);
+    if (isMutation) return offlineFallback<T>(path, options, idempotencyKey || undefined);
     throw err;
   }
 
@@ -480,7 +511,7 @@ export function getBootstrap() {
 }
 
 export function getBootstrapVersion() {
-  return request<{ version: string; schemaVersion: number; serverTime: string; counts: Record<string, number>; pendingCounts: Record<string, number>; mode: string }>(
+  return request<{ version: string; schemaVersion: number; serverTime: string; counts: Record<string, number>; pendingCounts: Record<string, number>; mode: string; revision?: number }>(
     "/api/bootstrap/version",
   );
 }
@@ -523,6 +554,13 @@ export function updateResident(id: string, payload: Record<string, unknown>) {
 
 export function deleteResident(id: string) {
   return request<{ ok: boolean; message: string }>(`/api/residents/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export function setSupervisorCodes(id: string, payload: { visitorCode?: string; housingCode?: string }) {
+  return request<Resident>(`/api/residents/${encodeURIComponent(id)}/supervisor-codes`, {
+    method: "POST",
+    body: payload,
+  });
 }
 
 export function assignBed(id: string, bedId: string) {
@@ -675,19 +713,30 @@ export function getContractorRequest(id: string) {
   return request<ContractorRequest>(`/api/contractor-requests/${encodeURIComponent(id)}`);
 }
 
-export function createContractorRequest(payload: Record<string, unknown>) {
-  return request<ContractorRequest>("/api/contractor-requests", { method: "POST", body: payload });
+export async function createContractorRequest(payload: Record<string, unknown>) {
+  const result = await request<ContractorRequest>("/api/contractor-requests", { method: "POST", body: payload });
+  void notifyRequestSms(result, "created").catch(() => undefined);
+  return result;
 }
 
-export function approveContractorRequest(
+export function updateContractorRequest(id: string, payload: Record<string, unknown>) {
+  return request<ContractorRequest>(`/api/contractor-requests/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: payload,
+  });
+}
+
+export async function approveContractorRequest(
   id: string,
   stage: string,
   payload: { employeeCode?: string; housingCode?: string; notes?: string; bedId?: string } = {},
 ) {
-  return request<ContractorRequest>(`/api/contractor-requests/${encodeURIComponent(id)}/approve-${encodeURIComponent(stage)}`, {
+  const result = await request<ContractorRequest>(`/api/contractor-requests/${encodeURIComponent(id)}/approve-${encodeURIComponent(stage)}`, {
     method: "POST",
     body: payload,
   });
+  void notifyRequestSms(result, "approved").catch(() => undefined);
+  return result;
 }
 
 export function listContractorFreeBeds(contractorId: string) {
@@ -704,11 +753,13 @@ export function listContractorFreeBeds(contractorId: string) {
   }>(`/api/contractors/${encodeURIComponent(contractorId)}/free-beds`);
 }
 
-export function rejectContractorRequest(id: string, notes?: string) {
-  return request<ContractorRequest>(`/api/contractor-requests/${encodeURIComponent(id)}/reject`, {
+export async function rejectContractorRequest(id: string, notes?: string) {
+  const result = await request<ContractorRequest>(`/api/contractor-requests/${encodeURIComponent(id)}/reject`, {
     method: "POST",
     body: { notes },
   });
+  void notifyRequestSms(result, "rejected").catch(() => undefined);
+  return result;
 }
 
 export function contractorRequestPendingCounts() {

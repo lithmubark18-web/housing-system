@@ -14,8 +14,10 @@ from app.core.security import (
     create_refresh_token,
     decode_token,
     hash_password,
+    password_problem,
     verify_legacy_password,
     verify_password,
+    verify_password_or_dummy,
 )
 from app.core.state import store
 from app.schemas.schemas import ChangePasswordRequest, LoginRequest, RefreshRequest
@@ -73,11 +75,13 @@ def login(payload: LoginRequest, request: Request):
     legacy = str((user or {}).get("password") or "")
 
     valid = False
-    if user is not None:
-        if stored_hash and verify_password(payload.password, stored_hash):
-            valid = True
-        elif legacy and verify_legacy_password(payload.password, legacy):
-            valid = True
+    if user is None:
+        # استهلاك نفس زمن التجزئة حتى لا يُكشف وجود الحساب عبر التوقيت.
+        verify_password_or_dummy(payload.password, "")
+    elif stored_hash:
+        valid = verify_password_or_dummy(payload.password, stored_hash)
+    elif legacy:
+        valid = verify_legacy_password(payload.password, legacy)
 
     if not valid or user is None or user.get("isActive", True) is False:
         login_user_limiter.record(user_key)
@@ -87,7 +91,7 @@ def login(payload: LoginRequest, request: Request):
     login_user_limiter.reset(user_key)
     login_ip_limiter.reset(f"login-ip:{ip}")
 
-    with store.transaction() as state:
+    with store.atomic() as state:
         target = _user_by_id(state, str(user.get("id")))
         if not target:
             raise HTTPException(status_code=401, detail="الحساب غير موجود")
@@ -132,10 +136,11 @@ def change_password(payload: ChangePasswordRequest, user: dict[str, Any] = Depen
         raise HTTPException(status_code=400, detail="كلمة المرور الحالية غير صحيحة")
     if payload.new_password == payload.current_password:
         raise HTTPException(status_code=400, detail="كلمة المرور الجديدة مطابقة للحالية")
-    if len(payload.new_password.strip()) < 6:
-        raise HTTPException(status_code=400, detail="كلمة المرور يجب أن تكون 6 أحرف على الأقل")
+    problem = password_problem(payload.new_password)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
 
-    with store.transaction() as data:
+    with store.atomic() as data:
         target = _user_by_id(data, str(user.get("id")))
         if not target:
             raise HTTPException(status_code=404, detail="المستخدم غير موجود")
@@ -157,7 +162,7 @@ def logout(
 ):
     """تسجيل الخروج. عند إرسال allDevices=true تُلغى كل الجلسات الأخرى."""
     if payload and payload.get("allDevices"):
-        with store.transaction() as data:
+        with store.atomic() as data:
             target = _user_by_id(data, str(user.get("id")))
             if target:
                 target["tokenVersion"] = int_value(target.get("tokenVersion")) + 1

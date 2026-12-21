@@ -5,6 +5,8 @@ from datetime import date, timedelta
 
 from fastapi.testclient import TestClient
 
+from app.services.common import today
+
 
 def test_health(client: TestClient):
     response = client.get("/api/health")
@@ -97,7 +99,7 @@ def test_resident_lifecycle(client: TestClient, admin_headers: dict[str, str]):
     on_leave = client.patch(
         f"/api/residents/{resident_id}",
         json={
-            "dutyCycleStart": (date.today() - timedelta(days=1)).isoformat(),
+            "dutyCycleStart": (today() - timedelta(days=1)).isoformat(),
             "dutyWorkDays": 1,
             "dutyRestDays": 1,
         },
@@ -196,7 +198,7 @@ def test_contractor_request_workflow(client: TestClient, admin_headers: dict[str
     assert beds, "لا توجد أسرّة متاحة للمتعهد"
     approved = client.post(
         f"/api/contractor-requests/{request_id}/approve-housing",
-        json={"notes": "done", "bedId": beds[0]["id"]},
+        json={"notes": "done", "bedId": beds[0]["id"], "housingCode": f"EMP-{unique}"},
         headers=admin_headers,
     )
     assert approved.status_code == 200, approved.text
@@ -315,6 +317,7 @@ def _submit_new_worker(
             payload["employeeCode"] = code
         if stage == "housing":
             payload["bedId"] = beds[0]["id"]
+            payload["housingCode"] = code
         approved = client.post(
             f"/api/contractor-requests/{request_id}/approve-{stage}",
             json=payload,

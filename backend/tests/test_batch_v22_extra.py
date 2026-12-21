@@ -124,13 +124,14 @@ def test_form_no_generated_when_request_completed(client: TestClient, admin_head
     )
     rid = created["id"]
     contractor_id = clean_str(created.get("contractorId"))
+    code = "EMP-" + _uuid_digits()
 
     for stage in ("department", "security"):
         step = client.post(f"/api/contractor-requests/{rid}/approve-{stage}", json={}, headers=admin_headers)
         assert step.status_code == 200, step.text
     visitor = client.post(
         f"/api/contractor-requests/{rid}/approve-visitor",
-        json={"employeeCode": "EMP-" + _uuid_digits()},
+        json={"employeeCode": code},
         headers=admin_headers,
     )
     assert visitor.status_code == 200, visitor.text
@@ -139,7 +140,7 @@ def test_form_no_generated_when_request_completed(client: TestClient, admin_head
     assert beds, "لا توجد أسرّة متاحة للمتعهد"
     done = client.post(
         f"/api/contractor-requests/{rid}/approve-housing",
-        json={"bedId": beds[0]["id"]},
+        json={"bedId": beds[0]["id"], "housingCode": code},
         headers=admin_headers,
     )
     assert done.status_code == 200, done.text
@@ -166,6 +167,61 @@ def test_form_no_generated_on_rejection(client: TestClient, admin_headers: dict[
     body = res.json()
     assert body["stage"] == "rejected"
     assert clean_str(body.get("formNo")).startswith("FR-")
+
+
+def test_supervisor_codes_on_worker_record_and_note(client: TestClient, admin_headers: dict[str, str]):
+    """كود مراقب الزوار وكود مراقب السكن يظهران على سجل العامل وفي الملاحظة."""
+    headers = _login(client, "ctr01")
+    name = "عامل كود المراقبين " + _uuid_digits()
+    code = "EMP-" + _uuid_digits()
+    created = _create_new_worker_request(
+        client,
+        headers,
+        name=name,
+        card="3" + _uuid_digits(),
+        birth_date=(today() - timedelta(days=31 * 365)).isoformat(),
+    )
+    rid = created["id"]
+    contractor_id = clean_str(created.get("contractorId"))
+
+    for stage in ("department", "security"):
+        step = client.post(f"/api/contractor-requests/{rid}/approve-{stage}", json={}, headers=admin_headers)
+        assert step.status_code == 200, step.text
+    visitor = client.post(
+        f"/api/contractor-requests/{rid}/approve-visitor",
+        json={"employeeCode": code},
+        headers=admin_headers,
+    )
+    assert visitor.status_code == 200, visitor.text
+
+    beds = client.get(f"/api/contractors/{contractor_id}/free-beds", headers=admin_headers).json().get("items") or []
+    assert beds, "لا توجد أسرّة متاحة للمتعهد"
+    done = client.post(
+        f"/api/contractor-requests/{rid}/approve-housing",
+        json={"bedId": beds[0]["id"], "housingCode": code},
+        headers=admin_headers,
+    )
+    assert done.status_code == 200, done.text
+    body = done.json()
+    assert clean_str(body.get("employeeCode")) == code
+    assert clean_str(body.get("housingCode")) == code
+    assert "الأكواد مطابقة" in clean_str(body.get("reviewNotes"))
+    assert code in clean_str(body.get("reviewNotes"))
+
+    listed = client.get("/api/residents", params={"q": name, "pageSize": 20}, headers=admin_headers).json()
+    resident = next(item for item in listed.get("items", []) if clean_str(item.get("name")) == name)
+    assert clean_str(resident.get("visitorCode")) == code, resident
+    assert clean_str(resident.get("housingCode")) == code, resident
+    assert resident.get("codesMatch") is True
+    assert code in clean_str(resident.get("codeNote"))
+    assert not clean_str(resident.get("codeNote")).startswith("ملاحظة الأكواد")
+
+    portal = client.get(f"/api/contractors/{contractor_id}/portal", headers=admin_headers).json()
+    registered = next(
+        w for w in portal.get("registeredWorkers", []) if clean_str(w.get("fullName")) == name
+    )
+    assert clean_str(registered.get("visitorCode")) == code
+    assert clean_str(registered.get("housingCode")) == code
 
 
 # ------------------------------------------------------ بوابة المتعهد
@@ -252,3 +308,37 @@ def test_guests_data_and_export_admin_only(client: TestClient, admin_headers: di
     assert "guests.view" not in permissions
     assert client.get("/api/guests", headers=monitor).status_code == 403
     assert client.get("/api/reports/export/guests.csv", headers=monitor).status_code == 403
+
+def test_set_supervisor_codes_on_existing_resident(client: TestClient, admin_headers: dict[str, str]):
+    """استكمال/تصحيح كودي المراقبين لسجل قائم يُحدّث السجل والملاحظة وسجل التغييرات."""
+    name = "\u0639\u0627\u0645\u0644 \u0627\u0633\u062a\u0643\u0645\u0627\u0644 \u0623\u0643\u0648\u0627\u062f " + _uuid_digits()
+    created = client.post(
+        "/api/residents",
+        json={"name": name, "employeeCode": "VC-" + _uuid_digits()},
+        headers=admin_headers,
+    )
+    assert created.status_code == 201, created.text
+    resident_id = created.json()["id"]
+    visitor_code = "VC-" + _uuid_digits()
+    housing_code = "HC-" + _uuid_digits()
+
+    saved = client.post(
+        f"/api/residents/{resident_id}/supervisor-codes",
+        json={"visitorCode": visitor_code, "housingCode": housing_code},
+        headers=admin_headers,
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body["visitorCode"] == visitor_code
+    assert body["housingCode"] == housing_code
+    assert body["codesMatch"] is False
+    assert visitor_code in body["codeNote"] and housing_code in body["codeNote"]
+    assert not body["codeNote"].startswith("ملاحظة الأكواد")
+
+    fetched = client.get(f"/api/residents/{resident_id}", headers=admin_headers).json()
+    assert fetched["visitorCode"] == visitor_code
+    assert fetched["housingCode"] == housing_code
+    assert fetched["codesMatch"] is False
+
+    history = client.get(f"/api/residents/{resident_id}/history", headers=admin_headers).json()
+    assert any(item.get("action") == "supervisor_codes_updated" for item in history.get("items", []))

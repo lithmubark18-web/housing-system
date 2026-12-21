@@ -30,8 +30,12 @@ export function printOfficialRequestForm(request: ContractorRequest): void {
   const housingMonitorCode = String(request.housingCode || "").trim();
   const codesMatchLabel =
     visitorCode && housingMonitorCode
-      ? `${visitorCode === housingMonitorCode ? "مطابقة" : "مختلفة"} (${visitorCode === housingMonitorCode ? "الأكواد مطابقة" : "الأكواد مختلفة"})`
-      : "";
+      ? visitorCode === housingMonitorCode
+        ? "الأكواد مطابقة"
+        : "الأكواد مختلفة"
+      : visitorCode
+        ? "كود مراقب السكن لم يُدخل"
+        : "";
   const formNo = request.formNo || `غير مُصدَر (يُثبَّت عند الاكتمال)`;
   const created = formatDateTime(request.createdAt);
 
@@ -39,7 +43,7 @@ export function printOfficialRequestForm(request: ContractorRequest): void {
     ["اسم العامل", request.workerName],
     ["نوع الطلب", isAdd ? "تسكين عامل إضافي" : "استبعاد عامل"],
     ["رقم البطاقة", request.workerCardNumber || "—"],
-    ["كود الموظف", request.employeeCode || "—"],
+    ["الرقم الوظيفي", request.employeeCode || "—"],
     ["المسمى الوظيفي", request.jobTitle || "—"],
     ["تاريخ الميلاد", request.workerBirthDate ? formatDate(request.workerBirthDate) : "—"],
     ["مكان الميلاد", request.workerBirthPlace || "—"],

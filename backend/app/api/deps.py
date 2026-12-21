@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import ipaddress
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWTError
 
+from app.core.config import settings
 from app.core.permissions import effective_permissions, has_permission
 from app.core.security import decode_token
 from app.core.state import store
@@ -83,10 +85,27 @@ def require_staff(user: dict[str, Any] = Depends(get_current_user)) -> dict[str,
     return user
 
 
+def _valid_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
 def client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    if request.client:
+    """عنوان العميل الحقيقي.
+
+    X-Forwarded-For يمكن تزويره من العميل، لذلك تُقرأ فقط خلف وكيل عكسي
+    موثوق (TRUST_PROXY_HEADERS) ويُعتمد آخر عنوان أضافه الوكيل الأقرب،
+    وليس أول عنوان يكتبه العميل بنفسه.
+    """
+    if settings.trust_proxy_headers:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        candidates = [part.strip() for part in forwarded.split(",") if part.strip()]
+        for candidate in reversed(candidates):
+            if _valid_ip(candidate):
+                return candidate
+    if request.client and request.client.host:
         return request.client.host
     return "unknown"

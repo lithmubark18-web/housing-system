@@ -37,6 +37,9 @@ export type AppConfig = {
 export type CachedSnapshot = {
   built_at: string;
   counts: Record<string, number>;
+  /** صاحب النسخة المحفوظة — لا تُعرض إلا له حتى لا تتسرّب بيانات إدارة أخرى. */
+  user_id?: string;
+  username?: string;
   bootstrap: Bootstrap;
 };
 
@@ -47,6 +50,12 @@ export type PendingAction = {
   body: unknown;
   created_at: string;
   label: string;
+  /** مفتاح ثابت يُرسل مع الطلب حتى لا يُنفَّذ مرتين عند إعادة المحاولة. */
+  idempotencyKey?: string;
+  attempts?: number;
+  lastError?: string;
+  /** لا تُعاد المحاولة قبل هذا الوقت (تباعد أسّي عند الفشل). */
+  nextAttemptAt?: string;
 };
 
 export function uuid(): string {
@@ -244,19 +253,88 @@ export async function sha256Hex(text: string, salt: string): Promise<string> {
     .join("");
 }
 
+const PBKDF2_ITERATIONS = 210_000;
+const PIN_MAX_FAILS = 5;
+
+async function pbkdf2Hex(pin: string, salt: string, iterations: number): Promise<string> {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(pin),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      hash: "SHA-256",
+      salt: new TextEncoder().encode(salt),
+      iterations: Math.max(1, iterations),
+    },
+    keyMaterial,
+    256,
+  );
+  return Array.from(new Uint8Array(bits))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+type PinRecord = { v?: number; salt: string; hash: string; iterations?: number };
+type PinAttempts = { fails: number; lockedUntil: number };
+
 function pinKey(username: string): string {
   return KEY_PIN_PREFIX + encodeURIComponent(username.toLowerCase());
 }
 
+function pinAttemptsKey(username: string): string {
+  return "hs_pin_attempts_" + encodeURIComponent(username.toLowerCase());
+}
+
+function pinAttempts(username: string): PinAttempts {
+  return loadJSON<PinAttempts>(pinAttemptsKey(username), { fails: 0, lockedUntil: 0 });
+}
+
+/** الثواني المتبقية قبل السماح بمحاولة أخرى بعد تجاوز عدد المحاولات. */
+export function pinLockRemainingSeconds(username: string): number {
+  const record = pinAttempts(username);
+  return Math.max(0, Math.ceil(((Number(record.lockedUntil) || 0) - Date.now()) / 1000));
+}
+
 export async function setLocalPin(pin: string, username: string) {
-  const salt = uuid().slice(0, 12);
-  saveJSON(pinKey(username), { salt, hash: await sha256Hex(pin, salt) });
+  const salt = uuid();
+  const iterations = PBKDF2_ITERATIONS;
+  saveJSON(pinKey(username), {
+    v: 2,
+    salt,
+    hash: await pbkdf2Hex(pin, salt, iterations),
+    iterations,
+  });
+  saveJSON(pinAttemptsKey(username), { fails: 0, lockedUntil: 0 });
 }
 
 export async function verifyLocalPin(pin: string, username: string): Promise<boolean> {
-  const record = loadJSON<{ salt: string; hash: string } | null>(pinKey(username), null);
+  const record = loadJSON<PinRecord | null>(pinKey(username), null);
   if (!record) return false;
-  return (await sha256Hex(pin, record.salt)) === record.hash;
+  const attempts = pinAttempts(username);
+  if (attempts.lockedUntil && Date.now() < attempts.lockedUntil) return false;
+  const hash =
+    record.v === 2
+      ? await pbkdf2Hex(pin, record.salt, Number(record.iterations) || PBKDF2_ITERATIONS)
+      : await sha256Hex(pin, record.salt);
+  if (hash === record.hash) {
+    saveJSON(pinAttemptsKey(username), { fails: 0, lockedUntil: 0 });
+    // ترقية صامتة للرمز القديم (SHA-256) إلى PBKDF2.
+    if (record.v !== 2) await setLocalPin(pin, username);
+    return true;
+  }
+  const fails = (Number(attempts.fails) || 0) + 1;
+  const lockMs =
+    fails >= PIN_MAX_FAILS ? Math.min(60_000 * 2 ** (fails - PIN_MAX_FAILS), 15 * 60_000) : 0;
+  saveJSON(pinAttemptsKey(username), {
+    fails,
+    lockedUntil: lockMs ? Date.now() + lockMs : 0,
+  });
+  return false;
 }
 
 export function hasLocalPin(username: string): boolean {
@@ -304,9 +382,12 @@ function slimBootstrap(bootstrap: Bootstrap): Bootstrap {
 }
 
 export function saveCachedSnapshot(bootstrap: Bootstrap, counts?: Record<string, number>): boolean {
+  const owner = bootstrap?.user;
   const snapshot: CachedSnapshot = {
     built_at: new Date().toISOString(),
     counts: counts || bootstrap.meta?.counts || {},
+    user_id: owner?.id ? String(owner.id) : undefined,
+    username: owner?.username ? String(owner.username).toLowerCase() : undefined,
     bootstrap,
   };
   snapshotMemory = snapshot;
@@ -324,14 +405,13 @@ export function saveCachedSnapshot(bootstrap: Bootstrap, counts?: Record<string,
   return false;
 }
 
-export function getCachedSnapshot(): CachedSnapshot | null {
-  if (snapshotMemory) return snapshotMemory;
-  const cached = loadJSON<CachedSnapshot | null>(KEY_SNAPSHOT, null);
-  if (cached && cached.bootstrap) {
-    snapshotMemory = cached;
-    return cached;
-  }
-  return null;
+export function getCachedSnapshot(expectedUserId?: string): CachedSnapshot | null {
+  const cached = snapshotMemory || loadJSON<CachedSnapshot | null>(KEY_SNAPSHOT, null);
+  if (!cached || !cached.bootstrap) return null;
+  // النسخ القديمة لا تحمل معرّف صاحبها؛ لا نثق بها إذا طُلب مستخدم محدّد.
+  if (expectedUserId && String(cached.user_id || "") !== String(expectedUserId)) return null;
+  snapshotMemory = cached;
+  return cached;
 }
 
 export function clearCachedSnapshot() {
@@ -390,14 +470,28 @@ export async function tryOnlineLogin(
 
 /* ------------------------- طابور الإجراءات المعلّقة ------------------------ */
 
+/** الحد الأقصى للإجراءات المعلقة — عند الامتلاء نرفض الإضافة بدل حذف الأقدم بصمت. */
+export const MAX_PENDING_ACTIONS = 500;
+
 export function getPendingActions(): PendingAction[] {
   return loadJSON<PendingAction[]>(KEY_PENDING, []);
 }
 
 export function queuePendingAction(action: Omit<PendingAction, "id" | "created_at">) {
   const list = getPendingActions();
-  list.push({ ...action, id: uuid(), created_at: new Date().toISOString() });
-  saveJSON(KEY_PENDING, list.slice(-200));
+  if (list.length >= MAX_PENDING_ACTIONS) {
+    throw new Error("طابور المزامنة ممتلئ — اتصل بالشبكة لرفع الإجراءات المعلقة قبل إضافة المزيد");
+  }
+  list.push({
+    ...action,
+    id: uuid(),
+    idempotencyKey: action.idempotencyKey || uuid(),
+    attempts: 0,
+    created_at: new Date().toISOString(),
+  });
+  if (!saveJSON(KEY_PENDING, list)) {
+    throw new Error("تعذر حفظ الإجراء محلياً — مساحة التخزين على الجهاز ممتلئة");
+  }
 }
 
 export function clearPendingActions() {
@@ -406,7 +500,7 @@ export function clearPendingActions() {
 }
 
 export function setPendingActions(list: PendingAction[]) {
-  saveJSON(KEY_PENDING, list.slice(-200));
+  saveJSON(KEY_PENDING, list);
 }
 
 /* ------------------------------ ذاكرة الزوار ------------------------------ */

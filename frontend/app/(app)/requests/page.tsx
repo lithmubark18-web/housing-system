@@ -6,8 +6,10 @@ import {
   ClipboardList,
   Clock3,
   DoorOpen,
+  Download,
   Eye,
   FilePlus2,
+  FileText,
   Filter,
   Home,
   Plus,
@@ -32,6 +34,7 @@ import {
 } from "@/lib/api";
 import { HOUSING_REQUEST_TYPE_LABELS, formatDate, formatDateTime, formatNumber, requestTypeLabel, stageLabel, statusTone, timeAgo } from "@/lib/format";
 import { printOfficialRequestForm } from "@/lib/officialForm";
+import { exportContractorRequests, exportHousingRequests, type ExportKind } from "@/lib/requestExport";
 import { routePath } from "@/lib/nav";
 import { can, canAny } from "@/lib/permissions";
 import { useApp } from "@/lib/store";
@@ -71,10 +74,16 @@ const STAGE_TABS: Array<{ id: StageFilter; label: string }> = [
 
 const STAGE_PERMISSION: Record<string, string> = {
   department: "requests.department",
-  housing: "requests.supervise",
   security: "requests.security",
   visitor: "requests.visitor",
 };
+
+// مراقب السكن يعتمد بصلاحية نوع سكنه (داخلي/خارجي) وليس بصلاحية الإشراف العام.
+const HOUSING_APPROVE_PERMISSIONS = [
+  "requests.supervise",
+  "requests.housing_internal",
+  "requests.housing_external",
+];
 
 const HOUSING_TYPES = ["تسكين جديد", "نقل سرير", "إخلاء سكن", "صيانة غرفة", "تمديد سكن", "طلب زيارة", "أخرى"];
 const HOUSING_STATUSES = ["قيد المراجعة", "معتمد", "قيد التنفيذ", "مكتمل", "مرفوض"];
@@ -143,6 +152,7 @@ export default function RequestsPage() {
   const [housingNotes, setHousingNotes] = useState("");
 
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState<"contractor" | "housing" | "">("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -267,9 +277,101 @@ export default function RequestsPage() {
     setError(err instanceof Error ? err.message : "تعذر تنفيذ الإجراء");
   }
 
+  function contractorFilterLabel(): string {
+    const stageName = STAGE_TABS.find((item) => item.id === stage)?.label || "الكل";
+    const contractorName = contractorOptions.find((item) => item.value === contractorFilter)?.label || "كل المتعهدين";
+    const typeName = requestTypeFilter ? requestTypeLabel(requestTypeFilter) : "كل الأنواع";
+    const search = contractorQuery.trim() ? ` · بحث: ${contractorQuery.trim()}` : "";
+    return `${stageName} · ${contractorName} · ${typeName}${search}`;
+  }
+
+  function housingFilterLabel(): string {
+    const status = housingStatus || "كل الحالات";
+    const type = housingType || "كل الأنواع";
+    const search = housingQuery.trim() ? ` · بحث: ${housingQuery.trim()}` : "";
+    return `${status} · ${type}${search}`;
+  }
+
+  async function allContractorRows(): Promise<ContractorRequest[]> {
+    if (offline) return contractorRows;
+    const rows: ContractorRequest[] = [];
+    const pageSize = 500;
+    // كل الصفوف المطابقة للتبويب والفلاتر — لا يقتصر التصدير على صفحة واحدة.
+    for (let page = 1; page <= 200; page += 1) {
+      const result = await listContractorRequests({
+        stage,
+        contractorId: contractorFilter,
+        requestType: requestTypeFilter,
+        q: contractorQuery,
+        page,
+        pageSize,
+      });
+      const items = result.items || [];
+      rows.push(...items);
+      if (items.length < pageSize || (typeof result.total === "number" && rows.length >= result.total)) break;
+    }
+    return rows;
+  }
+
+  async function allHousingRows(): Promise<HousingRequest[]> {
+    if (offline) return housingRows;
+    const rows: HousingRequest[] = [];
+    const pageSize = 500;
+    for (let page = 1; page <= 200; page += 1) {
+      const result = await listHousingRequests({
+        status: housingStatus,
+        requestType: housingType,
+        q: housingQuery,
+        page,
+        pageSize,
+      });
+      const items = result.items || [];
+      rows.push(...items);
+      if (items.length < pageSize || (typeof result.total === "number" && rows.length >= result.total)) break;
+    }
+    return rows;
+  }
+
+  async function runExport(kind: ExportKind, which: "contractor" | "housing") {
+    if (exporting) return;
+    setExporting(which);
+    setError("");
+    try {
+      if (which === "contractor") {
+        const rows = await allContractorRows();
+        const label = contractorFilterLabel();
+        exportContractorRequests(rows, kind, {
+          title: `طلبات المتعهدين — ${label}`,
+          filter: label,
+          prefix: `contractor-requests-${stage || "all"}`,
+        });
+        notify(`تم تصدير ${formatNumber(rows.length)} طلب ${kind === "excel" ? "إلى إكسل" : "إلى PDF"}`);
+      } else {
+        const rows = await allHousingRows();
+        const label = housingFilterLabel();
+        exportHousingRequests(rows, kind, {
+          title: `طلبات السكن — ${label}`,
+          filter: label,
+          prefix: `housing-requests-${housingStatus || "all"}`,
+        });
+        notify(`تم تصدير ${formatNumber(rows.length)} طلب ${kind === "excel" ? "إلى إكسل" : "إلى PDF"}`);
+      }
+    } catch (err) {
+      fail(err);
+    } finally {
+      setExporting("");
+    }
+  }
+
   function canApprove(request: ContractorRequest): boolean {
     if (!request.isPending && ![ "department", "housing", "security", "visitor" ].includes(request.stage)) return false;
     if (["done", "rejected"].includes(request.stage)) return false;
+    if (request.stage === "housing") {
+      if (!canAny(user, HOUSING_APPROVE_PERMISSIONS)) return false;
+      // المشرف العام/مدير النظام يعتمد كل الطلبات، ومراقب السكن يعتمد متعهدي نوع سكنه فقط.
+      if (can(user, "requests.supervise")) return true;
+      return (data?.contractors || []).some((contractor) => contractor.id === request.contractorId);
+    }
     const permission = STAGE_PERMISSION[request.stage];
     return !!permission && can(user, permission);
   }
@@ -303,6 +405,10 @@ export default function RequestsPage() {
     }
     if (target.stage === "housing" && target.requestType === "new_worker" && !selectedBedId) {
       setActionError("يرجى تحديد الغرفة ورقم السرير قبل الاعتماد");
+      return;
+    }
+    if (target.stage === "housing" && target.requestType === "new_worker" && !monitorCode.trim()) {
+      setActionError("كود مراقب السكن مطلوب قبل اعتماد السكن");
       return;
     }
     setBusy(true);
@@ -526,6 +632,15 @@ export default function RequestsPage() {
                 </button>
               ))}
             </div>
+            <div className="filters-foot inline">
+              <span>تصدير كل طلبات هذا التبويب: <strong>{formatNumber(contractorRows.length)}</strong> ظاهر حالياً</span>
+              <button type="button" className="secondary-btn" onClick={() => runExport("excel", "contractor")} disabled={!!exporting || contractorLoading}>
+                <Download size={16} /> {exporting === "contractor" ? "جارٍ التصدير..." : "إكسل"}
+              </button>
+              <button type="button" className="secondary-btn" onClick={() => runExport("pdf", "contractor")} disabled={!!exporting || contractorLoading}>
+                <FileText size={16} /> PDF
+              </button>
+            </div>
           </section>
 
           <section className="table-card">
@@ -604,8 +719,14 @@ export default function RequestsPage() {
                 <Filter size={16} /> تطبيق
               </button>
             </div>
-            <div className="filters-foot">
+            <div className="filters-foot inline">
               <span>النتائج: <strong>{formatNumber(housingTotal)}</strong> من {formatNumber(housingSummary.total)}</span>
+              <button type="button" className="secondary-btn" onClick={() => runExport("excel", "housing")} disabled={!!exporting || housingLoading}>
+                <Download size={16} /> {exporting === "housing" ? "جارٍ التصدير..." : "إكسل"}
+              </button>
+              <button type="button" className="secondary-btn" onClick={() => runExport("pdf", "housing")} disabled={!!exporting || housingLoading}>
+                <FileText size={16} /> PDF
+              </button>
             </div>
           </section>
 
@@ -696,7 +817,7 @@ export default function RequestsPage() {
                 { label: "المرحلة", value: <Badge tone={statusTone(detail.stage)}>{detail.stageLabel || stageLabel(detail.stage)}</Badge> },
                 { label: "إدارة المتعهد", value: detail.contractor?.department || "—" },
                 { label: "رقم البطاقة", value: detail.workerCardNumber || "—" },
-                { label: "كود الموظف", value: detail.employeeCode || "—" },
+                { label: "كود مراقب الزوار", value: detail.employeeCode || "—" },
                 { label: "كود مراقب السكن", value: detail.housingCode || "—" },
                 {
                   label: "حالة الأكواد",
@@ -772,7 +893,7 @@ export default function RequestsPage() {
                       <span className={`timeline-dot ${entry.action === "rejected" ? "bad" : ""}`} />
                       <div>
                         <strong>{entry.by || "النظام"}</strong>
-                        <p>{entry.action === "approved" ? "اعتماد" : entry.action === "rejected" ? "رفض" : "إرسال"} · {stageLabel(entry.stage)}</p>
+                        <p>{entry.action === "approved" ? "اعتماد" : entry.action === "rejected" ? "رفض" : entry.action === "updated" ? "تعديل" : "إرسال"} · {stageLabel(entry.stage)}</p>
                         {entry.notes && <p className="muted">{entry.notes}</p>}
                         <small>{formatDateTime(entry.at)}</small>
                       </div>
@@ -848,8 +969,9 @@ export default function RequestsPage() {
             )}
             {approveTarget.stage === "housing" && approveTarget.requestType === "new_worker" && (
               <Field
-                label="كود الموظف (كود مراقب السكن)"
-                hint="يُقارن بكود مراقب الزوار وتُثبَّت نتيجة المطابقة في ملاحظات الاعتماد"
+                label="كود مراقب السكن"
+                required
+                hint="مطلوب لاعتماد السكن — يُقارن بكود مراقب الزوار وتُثبَّت نتيجة المطابقة والكودان في ملاحظات الاعتماد"
               >
                 <TextInput value={monitorCode} onChange={(event) => setMonitorCode(event.target.value)} placeholder="مثال: EMP-1024" />
                 {String(approveTarget.employeeCode || "").trim() && monitorCode.trim() && (
@@ -864,9 +986,9 @@ export default function RequestsPage() {
             )}
             {approveTarget.stage === "visitor" && approveTarget.requestType === "new_worker" && (
               <Field
-                label="كود الموظف"
+                label="كود مراقب الزوار"
                 required
-                hint="مطلوب عند مراقب الزوار قبل تمرير الطلب لمشرف السكن"
+                hint="مطلوب عند مراقب الزوار قبل تمرير الطلب لمشرف السكن — ويُقارن لاحقاً بكود مراقب السكن"
               >
                 <TextInput value={employeeCode} onChange={(event) => setEmployeeCode(event.target.value)} placeholder="مثال: EMP-1024" />
               </Field>

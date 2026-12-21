@@ -40,6 +40,19 @@ class Settings(BaseSettings):
     max_upload_mb: int = 25
     audit_limit: int = 8000
 
+    # قوة تجزئة كلمات المرور (scrypt). 15 = 32MB، و16 = 64MB على خوادم الإنتاج.
+    scrypt_log_n: int = 15
+    # مفتاح توقيع تحديث OTA: نص PEM في متغير البيئة أو ملف على الخادم.
+    # المفتاح العام المقابل مضمّن في تطبيق الجوال (capacitor.config.ts).
+    ota_private_key: str = ""
+    ota_private_key_file: str = "ota-private-key.pem"
+    # عند التشغيل خلف وكيل عكسي موثوق (Render/nginx) تُقرأ آخر عنوان من
+    # X-Forwarded-For. اتركها false عند التعرض المباشر للإنترنت.
+    trust_proxy_headers: bool = True
+    # مهلة صلاحية الإجراء المكرر في طابور المزامنة (بالثواني).
+    idempotency_ttl_seconds: int = 86400
+    idempotency_max_entries: int = 2000
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

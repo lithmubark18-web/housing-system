@@ -39,6 +39,44 @@ def client():
         TEST_DATA.unlink()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def department_users(client):
+    """ينشئ حسابات مديري الإدارة في بيانات الاختبار.
+
+    كانت هذه الحسابات تُضاف تلقائياً كحسابات افتراضية بكلمة مرور ضعيفة،
+    وقد أُزيلت هذه الآلية الأمنية — لذلك تُنشأ هنا صراحة للاختبار فقط.
+    """
+    from app.core.security import hash_password
+    from app.core.state import store
+
+    with store.atomic() as data:
+        existing = {str(u.get("username")) for u in data.get("users", [])}
+        for username, department in (
+            ("dept_manager", ""),
+            ("dept_affairs", "إدارة الشؤون"),
+            ("dept_planning", "إدارة التخطيط"),
+            ("dept_packing", "إدارة التعبئة"),
+            ("dept_maintenance", "إدارة الصيانة"),
+        ):
+            if username in existing:
+                continue
+            data.setdefault("users", []).append(
+                {
+                    "id": f"test-{username}",
+                    "name": username,
+                    "username": username,
+                    "passwordHash": hash_password("123456"),
+                    "role": "deptManager",
+                    "roleId": "r_dept_manager",
+                    "department": department,
+                    "isActive": True,
+                    "mustChangePassword": False,
+                    "tokenVersion": 0,
+                    "permissionIds": [],
+                }
+            )
+
+
 @pytest.fixture(scope="session")
 def admin_token(client) -> str:
     response = client.post("/api/auth/login", json={"username": "admin", "password": "123456"})

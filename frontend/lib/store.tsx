@@ -84,7 +84,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const dataRef = useRef<Bootstrap | null>(null);
 
   /** إشارة تغيّر البيانات: إشعارات لم تُقرأ + عدادات الخادم + عدادات مراحل الطلبات */
-  function signalOf(payload: Bootstrap | null, serverSignal?: Partial<{ counts: Record<string, number>; pendingCounts: Record<string, number>; unread: number }>): string {
+  function signalOf(payload: Bootstrap | null, serverSignal?: Partial<{ counts: Record<string, number>; pendingCounts: Record<string, number>; unread: number; revision: number }>): string {
     const unread =
       serverSignal?.unread !== undefined
         ? serverSignal.unread
@@ -93,6 +93,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       unread,
       counts: serverSignal?.counts || payload?.meta?.counts || {},
       pending: serverSignal?.pendingCounts || payload?.meta?.pendingCounts || {},
+      // الترقيم يتغير مع أي تعديل حتى لو لم تتغير العدادات (اسم/هاتف/حالة).
+      revision: serverSignal?.revision ?? payload?.meta?.revision ?? null,
     });
   }
 
@@ -124,8 +126,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (inflight.current) return;
       const token = typeof window !== "undefined" ? window.localStorage.getItem("access_token") : null;
       if (!token) {
-        const cached = getCachedSnapshot();
         const session = loadLocalSession();
+        const cached = getCachedSnapshot(session?.id);
         if (cached?.bootstrap && session) {
           applyBootstrap(cached.bootstrap, true);
           // لا نحفظ كلمات المرور أمنياً، لذا لا يمكن إعادة الدخول الصامت.
@@ -152,8 +154,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return true;
       } catch (err) {
         if (!mounted.current) return false;
-        const cached = getCachedSnapshot();
         const session = loadLocalSession();
+        const cached = getCachedSnapshot(session?.id);
         if (cached?.bootstrap && session) {
           applyBootstrap(cached.bootstrap, true);
           setError("تم عرض نسخة محفوظة من البيانات — تعذر الاتصال بالخادم");
@@ -223,6 +225,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           counts: versionRes.counts,
           pendingCounts: versionRes.pendingCounts,
           unread: unreadRes.unread,
+          revision: versionRes.revision,
         });
         if (serverSignal === lastSignalRef.current) {
           setSyncedAt(new Date().toISOString());
@@ -359,7 +362,7 @@ export function useApp(): AppContextValue {
 }
 
 export function useCachedSnapshot(): CachedSnapshot | null {
-  return useMemo(() => getCachedSnapshot(), []);
+  return useMemo(() => getCachedSnapshot(getStoredUser()?.id), []);
 }
 
 export function clearAllLocalData() {

@@ -16,11 +16,11 @@ class RefreshRequest(BaseModel):
 
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(min_length=1, max_length=300)
-    new_password: str = Field(min_length=6, max_length=300)
+    new_password: str = Field(min_length=8, max_length=300)
 
 
 class ResetPasswordRequest(BaseModel):
-    new_password: str = Field(min_length=6, max_length=300)
+    new_password: str = Field(min_length=8, max_length=300)
 
 
 class StatusRequest(BaseModel):
@@ -48,6 +48,11 @@ class ApproveRequest(BaseModel):
 
 class RejectRequest(BaseModel):
     notes: str = ""
+
+
+class SupervisorCodesRequest(BaseModel):
+    visitorCode: str = ""
+    housingCode: str = ""
 
 
 class RequestStatusRequest(BaseModel):

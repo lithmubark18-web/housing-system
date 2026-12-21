@@ -11,7 +11,6 @@ import {
   Database,
   Hammer,
   Handshake,
-  KeyRound,
   Layers,
   LogIn,
   ShieldCheck,
@@ -166,17 +165,6 @@ const HOUSING_CARE = [
       "الالتزام بتعليمات إدارة السكن والدفاع المدني في الحالات الطارئة.",
     ],
   },
-];
-
-const DEMO_ACCOUNTS = [
-  { username: "admin", role: "مدير النظام", hint: "كل الصلاحيات" },
-  { username: "himo", role: "ابراهيم حاميم", hint: "مراقب السكن الداخلي — كل السكنات ما عدا سكن المقاولين" },
-  { username: "yusef", role: "يوسف الحميري", hint: "مراقب السكن الداخلي — كل السكنات ما عدا سكن المقاولين" },
-  { username: "issa", role: "عيسى حمادي", hint: "مراقب السكن الخارجي — سكن المقاولين فقط" },
-  { username: "burhan", role: "مشرف الأمن", hint: "الاعتماد الأمني للطلبات" },
-  { username: "radwan", role: "مراقب الزوار", hint: "اعتماد الزوار وبوابة الزوار" },
-  { username: "visitor", role: "مراقب الزوار", hint: "حساب ثانٍ لمراقب الزوار — نفس الصلاحيات" },
-  { username: "ctr01 ~ ctr23 و ctr99", role: "متعهدون/مقاولون", hint: "بوابة المتعهد فقط — لكل متعهد حساب يبدأ بـ ctr" },
 ];
 
 const ROLE_GUIDES: Array<{ title: string; any: string[]; icon?: "shield" | "door" | "users" | "book"; items: string[] }> = [
@@ -535,26 +523,23 @@ export default function AboutPage() {
       </section>
       )}
 
-      {isAdminView && (
-      <section className="section">
-        <SectionTitle title="حسابات الدخول التجريبية" hint="تُستخدم للاختبار — غيّر كلمات المرور قبل التشغيل الفعلي" />
-        <div className="guide-grid guide-grid-3">
-          {DEMO_ACCOUNTS.map((account) => (
-            <article className="guide-card account-card" key={account.username}>
-              <span className="guide-icon"><LogIn size={18} /></span>
-              <h3>{account.role}</h3>
-              <code className="code-chip" dir="ltr">{account.username}</code>
-              <p>{account.hint}</p>
-              <small>كلمة المرور الافتراضية: 123456</small>
-            </article>
-          ))}
-        </div>
-        <div className="alert warning">
-          <KeyRound size={16} />
-          <span>يُطلب تغيير كلمة المرور عند أول دخول للحسابات التي عيّن لها المدير ذلك. لا تشارك بيانات الدخول.</span>
+      <section className="section" id="designer">
+        <SectionTitle title="تصميم التطبيق" hint="الغيث لتصميم وتطوير الأنظمة والتطبيقات" />
+        <div className="form-panel">
+          <p className="muted" style={{ margin: "0 0 12px", lineHeight: 1.9 }}>
+            صُمّم هذا التطبيق وبُنيت واجهته بواسطة{" "}
+            <strong>الغيث لتصميم وتطوير الأنظمة والتطبيقات</strong> — تصميم وبناء تطبيقات وأنظمة إدارة متكاملة.
+          </p>
+          <div className="share-btns">
+            <a className="primary-btn" href="mailto:alimubark440@gmail.com">
+              alimubark440@gmail.com
+            </a>
+            <a className="secondary-btn" href="https://alghaithapp.netlify.app/ar" target="_blank" rel="noopener noreferrer">
+              زيارة موقع المصمم
+            </a>
+          </div>
         </div>
       </section>
-      )}
 
       <div className="dash-grid">
         <section className="form-panel">

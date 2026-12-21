@@ -23,6 +23,7 @@ import {
   importTemplatePath,
   residentHistory,
   residentsCsvPath,
+  setSupervisorCodes,
   unassignBed,
   updateResident,
 } from "@/lib/api";
@@ -180,6 +181,10 @@ export default function ResidentsPage() {
 
   const [detail, setDetail] = useState<Resident | null>(null);
   const [history, setHistory] = useState<AuditEntry[]>([]);
+  const [codeVisitor, setCodeVisitor] = useState("");
+  const [codeHousing, setCodeHousing] = useState("");
+  const [codeSaving, setCodeSaving] = useState(false);
+  const [codeError, setCodeError] = useState("");
 
   const [bedTarget, setBedTarget] = useState<{ resident?: Resident; bulk?: boolean } | null>(null);
   const [bedBuilding, setBedBuilding] = useState("");
@@ -197,6 +202,8 @@ export default function ResidentsPage() {
   const canManage = can(user, "residents.manage");
   const canBed = can(user, "housing.manage");
   const canImport = can(user, "residents.import");
+  const canSetCodes =
+    canManage || can(user, "requests.housing_internal") || can(user, "requests.housing_external");
   const readOnly = offline || !canManage;
 
   useEffect(() => {
@@ -339,11 +346,39 @@ export default function ResidentsPage() {
   async function openDetail(resident: Resident) {
     setDetail(resident);
     setHistory([]);
+    setCodeVisitor(resident.visitorCode || resident.employeeCode || "");
+    setCodeHousing(resident.housingCode || "");
+    setCodeError("");
     try {
       const result = await residentHistory(resident.id);
       setHistory(result.items || []);
     } catch {
       setHistory([]);
+    }
+  }
+
+  async function saveCodes() {
+    if (!detail) return;
+    if (!codeVisitor.trim() && !codeHousing.trim()) {
+      setCodeError("يرجى إدخال كود واحد على الأقل");
+      return;
+    }
+    setCodeSaving(true);
+    setCodeError("");
+    try {
+      const updated = await setSupervisorCodes(detail.id, {
+        visitorCode: codeVisitor.trim(),
+        housingCode: codeHousing.trim(),
+      });
+      setDetail(updated);
+      setCodeVisitor(updated.visitorCode || "");
+      setCodeHousing(updated.housingCode || "");
+      await reload();
+      notify("تم حفظ أكواد المراقبين");
+    } catch (err) {
+      setCodeError(err instanceof Error ? err.message : "تعذر حفظ أكواد المراقبين");
+    } finally {
+      setCodeSaving(false);
     }
   }
 
@@ -653,7 +688,8 @@ export default function ResidentsPage() {
                   </th>
                 )}
                 <th>الساكن</th>
-                <th>الرقم الوظيفي</th>
+                <th>كود مراقب الزوار</th>
+                <th>كود مراقب السكن</th>
                 <th>الشركة / الإدارة</th>
                 <th>الموقع</th>
                 <th>الحالة</th>
@@ -683,7 +719,8 @@ export default function ResidentsPage() {
                       </span>
                     </button>
                   </td>
-                  <td>{resident.employeeCode || "—"}</td>
+                  <td>{resident.visitorCode || resident.employeeCode || "—"}</td>
+                  <td>{resident.housingCode || "—"}</td>
                   <td>
                     <div className="stack-cell">
                       <span>{resident.company || "—"}</span>
@@ -894,6 +931,19 @@ export default function ResidentsPage() {
             <InfoGrid
               items={[
                 { label: "الرقم الوظيفي", value: detail.employeeCode },
+                { label: "كود مراقب الزوار", value: detail.visitorCode || detail.employeeCode || "—" },
+                { label: "كود مراقب السكن", value: detail.housingCode || "—" },
+                {
+                  label: "حالة الأكواد",
+                  value:
+                    detail.visitorCode || detail.housingCode ? (
+                      <Badge tone={detail.codesMatch === true ? "good" : detail.codesMatch === false ? "bad" : "muted"}>
+                        {detail.codesMatch === true ? "مطابقة" : detail.codesMatch === false ? "مختلفة" : "غير مكتملة"}
+                      </Badge>
+                    ) : (
+                      "—"
+                    ),
+                },
                 { label: "رقم البطاقة", value: detail.cardNumber },
                 { label: "الشركة", value: detail.company },
                 { label: "الإدارة", value: detail.department },
@@ -911,7 +961,45 @@ export default function ResidentsPage() {
                 { label: "آخر تحديث", value: detail.updatedAt ? formatDateTime(detail.updatedAt) : "—" },
               ]}
             />
+            {detail.codeNote && <Alert tone="info">ملاحظة الأكواد: {detail.codeNote}</Alert>}
             {detail.notes && <p className="muted">{detail.notes}</p>}
+            {canSetCodes && (
+              <div className="stack">
+                <div className="form-subhead">أكواد المراقبين</div>
+                <p className="muted small-text">
+                  تُستخدم لاستكمال أو تصحيح كود مراقب الزوار وكود مراقب السكن لهذا العامل، وتُحدَّث الملاحظة والطلب المرتبط تلقائياً.
+                </p>
+                <div className="form-grid">
+                  <Field label="كود مراقب الزوار">
+                    <TextInput
+                      value={codeVisitor}
+                      onChange={(event) => setCodeVisitor(event.target.value)}
+                      placeholder="مثال: EMP-1024"
+                      disabled={offline || codeSaving}
+                    />
+                  </Field>
+                  <Field label="كود مراقب السكن">
+                    <TextInput
+                      value={codeHousing}
+                      onChange={(event) => setCodeHousing(event.target.value)}
+                      placeholder="مثال: EMP-1024"
+                      disabled={offline || codeSaving}
+                    />
+                  </Field>
+                </div>
+                {codeVisitor.trim() && codeHousing.trim() && (
+                  <p className="small-text" style={{ fontWeight: 700, color: codeVisitor.trim() === codeHousing.trim() ? "var(--good, #15803d)" : "var(--bad, #b91c1c)" }}>
+                    {codeVisitor.trim() === codeHousing.trim() ? "الأكواد مطابقة" : "الأكواد مختلفة"}
+                  </p>
+                )}
+                {codeError && <ErrorNote message={codeError} />}
+                <ActionRow>
+                  <button type="button" className="primary-btn" onClick={saveCodes} disabled={offline || codeSaving}>
+                    {codeSaving ? "جارٍ الحفظ..." : "حفظ الأكواد"}
+                  </button>
+                </ActionRow>
+              </div>
+            )}
             <div className="form-subhead">سجل التغييرات</div>
             {history.length ? (
               <ul className="history-list">

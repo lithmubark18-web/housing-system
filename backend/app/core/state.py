@@ -51,6 +51,23 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "requireEmployeeCode": True,
     "minWorkerAge": 18,
     "maxWorkerAge": 60,
+    # قوالب الرسائل النصية — يحرّرها مدير النظام وتُزامن لكل المستخدمين.
+    # المتغيرات المتاحة: {workerName} {workerFirst} {workerLast} {workerCode}
+    # {workerCodePart} {requestType} {stage} {stageLabel} {contractor}
+    # {department} {requestId} {formNo} {reason} {bedLabel} {capacity}
+    # {freeBeds} {totalWorkers} {physicalBeds} {freePhysicalBeds}
+    "smsTemplates": {
+        "stage": "الأخ {stageLabel}، يرجى اعتماد {requestType} للعامل {workerName}{workerCodePart}، عدد الأسرّة المتاحة {freeBeds} سرير، إجمالي عدد العمال {totalWorkers} عامل.",
+        "done": "تم اكتمال طلبك للعامل {workerName}. عدد الأسرّة المتاحة لديك {freeBeds} سرير، وإجمالي عمالك {totalWorkers} عامل.",
+        "rejected": "تم رفض طلب العامل {workerName} في مرحلة {stageLabel}. السبب: {reason}",
+    },
+    # فتح/إغلاق البوابات: الإغلاق يخفي بيانات البوابة فقط ولا يمنع الدخول.
+    "portals": {
+        "guests": True,
+        "employees": True,
+        "contractors": True,
+        "subcontractors": True,
+    },
     "features": {
         "bedRotations": True,
         "auditLog": True,
@@ -59,61 +76,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "contractorPortal": True,
     },
 }
-
-SYSTEM_USERS: list[dict[str, Any]] = [
-    {
-        "id": "demo-visitor-00000000000000000001",
-        "name": "مراقب الزوار",
-        "username": "visitor",
-        "password": "123456",
-        "role": "visitorSupervisor",
-        "roleId": "r_visitor",
-    },
-    {
-        "id": "demo-dept-manager-0000000000000001",
-        "name": "مدير إدارة المتعهد/المقاول",
-        "username": "dept_manager",
-        "password": "123456",
-        "role": "deptManager",
-        "roleId": "r_dept_manager",
-    },
-    {
-        "id": "demo-dept-affairs-0000000000000001",
-        "name": "مدير إدارة الشؤون",
-        "username": "dept_affairs",
-        "password": "123456",
-        "role": "deptManager",
-        "roleId": "r_dept_manager",
-        "department": "إدارة الشؤون",
-    },
-    {
-        "id": "demo-dept-planning-000000000000001",
-        "name": "مدير إدارة التخطيط",
-        "username": "dept_planning",
-        "password": "123456",
-        "role": "deptManager",
-        "roleId": "r_dept_manager",
-        "department": "إدارة التخطيط",
-    },
-    {
-        "id": "demo-dept-packing-000000000000001",
-        "name": "مدير إدارة التعبئة",
-        "username": "dept_packing",
-        "password": "123456",
-        "role": "deptManager",
-        "roleId": "r_dept_manager",
-        "department": "إدارة التعبئة",
-    },
-    {
-        "id": "demo-dept-maintenance-00000000000001",
-        "name": "مدير إدارة الصيانة",
-        "username": "dept_maintenance",
-        "password": "123456",
-        "role": "deptManager",
-        "roleId": "r_dept_manager",
-        "department": "إدارة الصيانة",
-    },
-]
 
 
 def now_iso() -> str:
@@ -178,20 +140,6 @@ def _ensure_roles(data: dict[str, Any]) -> bool:
             if user.get("roleId") != fallback:
                 user["roleId"] = fallback
                 changed = True
-    return changed
-
-
-def _ensure_users(data: dict[str, Any]) -> bool:
-    changed = False
-    users = data.setdefault("users", [])
-    if not isinstance(users, list):
-        data["users"] = users = []
-        changed = True
-    usernames = {str(u.get("username", "")).strip().lower() for u in users if isinstance(u, dict)}
-    for demo in SYSTEM_USERS:
-        if demo["username"].lower() not in usernames:
-            users.append(copy.deepcopy(demo))
-            changed = True
     return changed
 
 
@@ -289,6 +237,65 @@ def _ensure_contractors_departments(data: dict[str, Any]) -> bool:
     return changed
 
 
+# تصحيحات بيانات تُطبّق مرة واحدة فقط (يُسجَّل كل تصحيح في appliedMigrations)
+# حتى لا تُلغي أي إعادة توزيع يدوية لاحقة يقوم بها مدير النظام.
+DATA_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    # (المعرّف, اسم المتعهد, الإدارة الصحيحة)
+    ("khalid_hazam_affairs_v1", "متعهد خالد حزام", "إدارة الشؤون"),
+)
+
+
+def _apply_data_migrations(data: dict[str, Any]) -> bool:
+    applied = data.get("appliedMigrations")
+    if not isinstance(applied, list):
+        data["appliedMigrations"] = applied = []
+    changed = False
+    for migration_id, contractor_name, department in DATA_MIGRATIONS:
+        if migration_id in applied:
+            continue
+        target = next(
+            (
+                contractor for contractor in data.get("contractors", [])
+                if isinstance(contractor, dict)
+                and " ".join(str(contractor.get("name") or "").split()) == contractor_name
+            ),
+            None,
+        )
+        if not target:
+            continue
+        if str(target.get("department") or "").strip() != department:
+            target["department"] = department
+            changed = True
+        applied.append(migration_id)
+        changed = True
+    return changed
+
+
+def _sync_contractor_user_departments(data: dict[str, Any]) -> bool:
+    """ربط مباشر: إدارة حساب المتعهد تتبع إدارة المتعهد المرتبط به دائماً."""
+    changed = False
+    contractors = {
+        str(contractor.get("id")): contractor
+        for contractor in data.get("contractors", [])
+        if isinstance(contractor, dict) and contractor.get("id") is not None
+    }
+    for user in data.get("users", []):
+        if not isinstance(user, dict) or not user.get("contractorId"):
+            continue
+        contractor = contractors.get(str(user.get("contractorId")))
+        if not contractor:
+            continue
+        department = str(contractor.get("department") or "").strip()
+        if str(user.get("department") or "").strip() != department:
+            user["department"] = department
+            changed = True
+        contractor_name = str(contractor.get("name") or "").strip()
+        if str(user.get("contractorName") or "").strip() != contractor_name:
+            user["contractorName"] = contractor_name
+            changed = True
+    return changed
+
+
 def normalize_state(data: dict[str, Any]) -> bool:
     changed = False
     if not isinstance(data, dict):
@@ -312,13 +319,36 @@ def normalize_state(data: dict[str, Any]) -> bool:
         if not isinstance(data["settings"].get("features"), dict):
             data["settings"]["features"] = copy.deepcopy(DEFAULT_SETTINGS["features"])
             changed = True
+        templates = data["settings"].get("smsTemplates")
+        if not isinstance(templates, dict):
+            data["settings"]["smsTemplates"] = copy.deepcopy(DEFAULT_SETTINGS["smsTemplates"])
+            changed = True
+        else:
+            for key, value in DEFAULT_SETTINGS["smsTemplates"].items():
+                if not isinstance(templates.get(key), str) or not templates.get(key).strip():
+                    templates[key] = value
+                    changed = True
+        portals = data["settings"].get("portals")
+        if not isinstance(portals, dict):
+            data["settings"]["portals"] = copy.deepcopy(DEFAULT_SETTINGS["portals"])
+            changed = True
+        else:
+            for key, value in DEFAULT_SETTINGS["portals"].items():
+                if not isinstance(portals.get(key), bool):
+                    portals[key] = value
+                    changed = True
     if data.pop("tokens", None) is not None:
         changed = True
+    revision = data.get("stateRevision")
+    if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
+        data["stateRevision"] = 0
+        changed = True
     changed = _ensure_roles(data) or changed
-    changed = _ensure_users(data) or changed
     changed = _migrate_passwords(data) or changed
     changed = _normalize_users(data) or changed
     changed = _ensure_contractors_departments(data) or changed
+    changed = _apply_data_migrations(data) or changed
+    changed = _sync_contractor_user_departments(data) or changed
     changed = _ensure_buildings_housing_type(data) or changed
     return changed
 
@@ -357,6 +387,10 @@ def counts(data: dict[str, Any]) -> dict[str, int]:
     }
 
 
+class StateConflictError(RuntimeError):
+    """يُرفع عندما تكون نسخة الخادم المحلية قديمة إزاء نسخة أحدث في قاعدة البيانات."""
+
+
 class StateStore:
     """مخزن الحالة الموحّد: ملف JSON محلي أو جدول kv_store في PostgreSQL.
 
@@ -383,7 +417,17 @@ class StateStore:
             changed = normalize_state(data)
             self._data = data
             if not exists or changed:
-                self._save_locked()
+                try:
+                    self._save_locked()
+                except StateConflictError:
+                    if self.mode != "postgres":
+                        raise
+                    # نسخة أخرى من الخادم كتبت أثناء الإقلاع: نكمل بأحدث نسخة.
+                    logger.warning("تعارض أثناء تهيئة المخزن — تمت إعادة قراءة أحدث نسخة")
+                    fresh, fresh_exists = self._read_pg()
+                    if fresh_exists:
+                        normalize_state(fresh)
+                        self._data = fresh
             logger.info(
                 "التخزين: %s — %s",
                 "PostgreSQL kv_store" if self.mode == "postgres" else str(settings.data_path),
@@ -432,17 +476,44 @@ class StateStore:
 
     def _save_pg(self, data: dict[str, Any]) -> None:
         engine = self._connect_engine()
+        expected = int(data.get("stateRevision") or 0)
+        data["stateRevision"] = expected + 1
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         with engine.begin() as conn:
-            conn.execute(
+            result = conn.execute(
+                text(
+                    "UPDATE kv_store SET value = CAST(:value AS JSONB), updated_at = now() "
+                    "WHERE key = :key "
+                    "AND COALESCE((value->>'stateRevision')::int, 0) = :expected"
+                ),
+                {"key": settings.state_key, "value": payload, "expected": expected},
+            )
+            if result.rowcount:
+                return
+            inserted = conn.execute(
                 text(
                     "INSERT INTO kv_store (key, value, updated_at) "
                     "VALUES (:key, CAST(:value AS JSONB), now()) "
-                    "ON CONFLICT (key) DO UPDATE "
-                    "SET value = EXCLUDED.value, updated_at = now()"
+                    "ON CONFLICT (key) DO NOTHING"
                 ),
                 {"key": settings.state_key, "value": payload},
             )
+            if inserted.rowcount:
+                return
+            # نسخة أخرى من الخادم كتبت قبلنا: نقرأ أحدث نسخة ونرفض العملية
+            # بدل الكتابة فوقها بصمت (يمنع فقدان التحديثات).
+            row = conn.execute(
+                text("SELECT value FROM kv_store WHERE key = :key"),
+                {"key": settings.state_key},
+            ).fetchone()
+        data["stateRevision"] = expected
+        if row:
+            latest = row[0]
+            if isinstance(latest, str):
+                latest = json.loads(latest)
+            if isinstance(latest, dict):
+                self._data = latest
+        raise StateConflictError("تغيّرت البيانات من نسخة أخرى من الخادم — أعد المحاولة")
 
     # -------------------------------------------------------------------- file
     def _read_file(self) -> tuple[dict[str, Any], bool]:
@@ -472,7 +543,13 @@ class StateStore:
         if self.mode == "postgres":
             self._save_pg(self._data)
         else:
+            self._data["stateRevision"] = int(self._data.get("stateRevision") or 0) + 1
             self._save_file(self._data)
+
+    @property
+    def revision(self) -> int:
+        with self._lock:
+            return int(self._data.get("stateRevision") or 0)
 
     def save(self) -> None:
         with self._lock:
@@ -505,6 +582,8 @@ class StateStore:
     def replace(self, data: dict[str, Any]) -> None:
         with self._lock:
             normalize_state(data)
+            # النسخة المستوردة قد تحمل ترقيماً قديماً؛ نعتمد ترقيم المخزن الحالي.
+            data["stateRevision"] = int(self._data.get("stateRevision") or 0)
             self._data = data
             self._save_locked()
 
@@ -515,6 +594,7 @@ class StateStore:
                 "stateKey": settings.state_key if self.mode == "postgres" else str(settings.data_path),
                 "counts": counts(self._data),
                 "schemaVersion": self._data.get("schemaVersion", 3),
+                "revision": int(self._data.get("stateRevision") or 0),
             }
 
 

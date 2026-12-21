@@ -10,6 +10,7 @@ import {
   hasPinSkip,
   isOnline,
   loadLocalSession,
+  pinLockRemainingSeconds,
   setLocalPin,
   setPinSkip,
   storeLocalSession,
@@ -18,6 +19,7 @@ import {
   type OfflineUser,
 } from "@/lib/offlineStore";
 import { homeForRole, routePath } from "@/lib/nav";
+import ThemePicker from "@/components/ThemePicker";
 
 type Phase = "signin" | "verify_pin" | "set_pin";
 
@@ -51,7 +53,7 @@ export default function LoginPage() {
     const token = window.localStorage.getItem("access_token");
     const stored = getStoredUser();
     const session = loadLocalSession();
-    const cached = getCachedSnapshot();
+    const cached = getCachedSnapshot(session?.id);
 
     if (token && stored) {
       goHome(stored as unknown as OfflineUser);
@@ -100,14 +102,11 @@ export default function LoginPage() {
       // تعذر الوصول للخادم: نسمح بالدخول المحلي فقط لحساب موجود في النسخة
       // المحفوظة وله رمز PIN مُعدّ مسبقاً على هذا الجهاز.
       const cached = getCachedSnapshot();
-      // النسخة الكاملة (مدير/موظف) تضع كل المستخدمين في users، بينما نسخة
-      // المتعهد المخصَّصة تضع المستخدم الحالي فقط في user. نبحث في كليهما.
+      // النسخة المحفوظة تخصّ آخر مستخدم متصل فقط؛ لا نسمح بالدخول دون إنترنت
+      // لحساب آخر حتى لا يرى بيانات إدارة لا تخصّه.
       const wanted = username.trim().toLowerCase();
-      const known =
-        cached?.bootstrap?.users?.find((item) => item.username.toLowerCase() === wanted) ||
-        (cached?.bootstrap?.user?.username?.toLowerCase() === wanted
-          ? cached.bootstrap.user
-          : undefined);
+      const owner = String(cached?.username || cached?.bootstrap?.user?.username || "").toLowerCase();
+      const known = cached && owner === wanted ? cached.bootstrap.user : undefined;
       if (!cached || !known) {
         setError(
           typeof navigator !== "undefined" && !navigator.onLine
@@ -158,7 +157,8 @@ export default function LoginPage() {
       if (pins[0].length !== 4) return;
       const valid = await verifyLocalPin(pins[0], pending.username);
       if (!valid) {
-        setError("رمز الدخول غير صحيح");
+        const lock = pinLockRemainingSeconds(pending.username);
+        setError(lock > 0 ? `رمز الدخول غير صحيح — المحاولة مقفلة ${lock} ثانية` : "رمز الدخول غير صحيح");
         return;
       }
       storeLocalSession(pending);
@@ -299,9 +299,21 @@ export default function LoginPage() {
           {online ? <Wifi size={14} /> : <WifiOff size={14} />}
           <span>{online ? "الخادم متاح" : "وضع دون إنترنت"}</span>
           <span className="dot-sep">·</span>
-          <span>الإصدار 2.1.0</span>
+          <span>الإصدار 2.2.3</span>
         </div>
       </section>
+
+      <div className="login-extras">
+        <div className="login-theme">
+          <span>لون التطبيق</span>
+          <ThemePicker compact />
+        </div>
+        <div className="login-credit">
+          <span>الغيث لتصميم وتطوير الأنظمة والتطبيقات</span>
+          <a href="mailto:alimubark440@gmail.com">alimubark440@gmail.com</a>
+          <a href="https://alghaithapp.netlify.app/ar" target="_blank" rel="noopener noreferrer">الموقع</a>
+        </div>
+      </div>
     </main>
   );
 }

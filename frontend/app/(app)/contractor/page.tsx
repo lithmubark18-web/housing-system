@@ -11,15 +11,18 @@ import {
   FilePlus2,
   FileText,
   Home,
+  Pencil,
   Plus,
   Printer,
   RefreshCw,
   ShieldCheck,
   UsersRound,
+  XCircle,
 } from "lucide-react";
-import { createContractorRequest, getContractorPortal } from "@/lib/api";
+import { createContractorRequest, getContractorPortal, updateContractorRequest } from "@/lib/api";
 import { downloadTable, printTableReport } from "@/lib/export";
-import { formatDate, formatDateTime, formatNumber, formatPercent, stageLabel, statusTone, timeAgo, todayISO } from "@/lib/format";
+import { exportContractorRequests, type ExportKind } from "@/lib/requestExport";
+import { formatDate, formatDateTime, formatNumber, formatPercent, stageLabel, statusTone, timeAgo, todayISO, ageFrom } from "@/lib/format";
 import { printOfficialRequestForm } from "@/lib/officialForm";
 import { can } from "@/lib/permissions";
 import { useApp } from "@/lib/store";
@@ -65,12 +68,17 @@ export default function ContractorPortalPage() {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
   const [detail, setDetail] = useState<ContractorRequest | null>(null);
+  const [editTarget, setEditTarget] = useState<ContractorRequest | null>(null);
+  const [editDraft, setEditDraft] = useState({ ...EMPTY_REQUEST });
+  const [editError, setEditError] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [workerQuery, setWorkerQuery] = useState("");
   const [workerStatus, setWorkerStatus] = useState("");
   const [registeredQuery, setRegisteredQuery] = useState("");
   const [registeredStatus, setRegisteredStatus] = useState("");
+  const [exporting, setExporting] = useState(false);
 
   const canRequest = can(user, "contractor.portal") || can(user, "contractors.manage");
 
@@ -151,6 +159,8 @@ export default function ContractorPortalPage() {
   const pending = requests.filter((request) => request.stage !== "done" && request.stage !== "rejected");
   const doneRequests = requests.filter((request) => request.stage === "done");
   const rejectedRequests = requests.filter((request) => request.stage === "rejected");
+  const assignedRegistered = registered.filter((worker) => worker.status === "assigned").length;
+  const removedRegistered = registered.filter((worker) => worker.status === "removed").length;
 
   function notify(message: string) {
     setNotice(message);
@@ -189,8 +199,88 @@ export default function ContractorPortalPage() {
     }
   }
 
-  const workerExportHeaders = ["العامل", "المسمى", "رقم البطاقة", "كود الموظف", "اسم السكن", "الغرفة", "السرير", "الحالة"];
-  const registeredExportHeaders = ["الاسم", "المسمى", "رقم البطاقة", "كود الموظف", "تاريخ الميلاد", "مكان الميلاد", "الحالة", "البوابة", "السكن"];
+  function canEdit(request: ContractorRequest | null): boolean {
+    return !!request && canRequest && !offline && request.stage === "department";
+  }
+
+  function openEdit(request: ContractorRequest) {
+    setEditTarget(request);
+    setEditDraft({
+      requestType: request.requestType,
+      workerName: request.workerName || "",
+      jobTitle: request.jobTitle || "",
+      workerCardNumber: request.workerCardNumber || "",
+      workerBirthDate: request.workerBirthDate ? String(request.workerBirthDate).slice(0, 10) : "",
+      workerBirthPlace: request.workerBirthPlace || "",
+      reason: request.reason || "",
+    });
+    setEditError("");
+  }
+
+  async function submitEdit() {
+    if (!editTarget) return;
+    if (!editDraft.workerName.trim()) {
+      setEditError("اسم العامل مطلوب");
+      return;
+    }
+    if (editTarget.requestType === "new_worker") {
+      if (!editDraft.workerCardNumber.trim()) {
+        setEditError("رقم البطاقة مطلوب");
+        return;
+      }
+      if (!editDraft.workerBirthDate) {
+        setEditError("تاريخ الميلاد مطلوب");
+        return;
+      }
+      if (!editDraft.workerBirthPlace.trim()) {
+        setEditError("مكان الميلاد مطلوب");
+        return;
+      }
+    }
+    setEditSaving(true);
+    setEditError("");
+    try {
+      await updateContractorRequest(editTarget.id, {
+        requestType: editTarget.requestType,
+        workerName: editDraft.workerName.trim(),
+        jobTitle: editDraft.jobTitle.trim() || undefined,
+        workerCardNumber: editDraft.workerCardNumber.trim() || undefined,
+        workerBirthDate: editDraft.workerBirthDate || undefined,
+        workerBirthPlace: editDraft.workerBirthPlace.trim() || undefined,
+        reason: editDraft.reason.trim() || undefined,
+      });
+      setEditTarget(null);
+      await reload();
+      await load();
+      notify("تم تحديث بيانات الطلب");
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : "تعذر تحديث الطلب");
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
+  function runRequestExport(kind: ExportKind) {
+    if (!portal || exporting) return;
+    const rows = tab === "requests" ? pending : tab === "done" ? doneRequests : rejectedRequests;
+    const label = tab === "requests" ? "الطلبات الجارية" : tab === "done" ? "المكتملة" : "المستبعدون/المرفوضون";
+    setExporting(true);
+    try {
+      const count = exportContractorRequests(rows, kind, {
+        title: `${label} — ${portal.contractor.name}`,
+        filter: `${label} · ${portal.contractor.name}`,
+        prefix: `contractor-requests-${tab}`,
+      });
+      notify(`تم تصدير ${formatNumber(count)} طلب ${kind === "excel" ? "إلى إكسل" : "إلى PDF"}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذر تصدير الطلبات");
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const workerExportHeaders = ["العامل", "المسمى", "رقم البطاقة", "تاريخ الميلاد", "العمر", "مكان الميلاد", "كود مراقب الزوار", "كود مراقب السكن", "اسم السكن", "الغرفة", "السرير", "الحالة"];
+  const registeredExportHeaders = ["الاسم", "المسمى", "رقم البطاقة", "كود مراقب الزوار", "كود مراقب السكن", "تاريخ الميلاد", "العمر", "مكان الميلاد", "الحالة", "البوابة", "السكن"];
 
   function exportWorkers(kind: "excel" | "pdf") {
     if (!portal) return;
@@ -198,7 +288,11 @@ export default function ContractorPortalPage() {
       worker.name || "",
       worker.jobTitle || "",
       worker.cardNumber || "",
-      worker.employeeCode || "",
+      worker.birthDate ? formatDate(worker.birthDate) : "",
+      worker.age ?? ageFrom(worker.birthDate) ?? "",
+      worker.birthPlace || "",
+      worker.visitorCode || worker.employeeCode || "",
+      worker.housingCode || "",
       worker.housing?.buildingName || "",
       worker.housing?.roomName || "",
       worker.housing?.bedLabel || "",
@@ -218,8 +312,10 @@ export default function ContractorPortalPage() {
       worker.fullName || "",
       worker.jobTitle || "",
       worker.cardNumber || "",
-      worker.employeeCode || "",
+      worker.visitorCode || worker.employeeCode || "",
+      worker.housingCode || "",
       worker.birthDate ? formatDate(worker.birthDate) : "",
+      worker.age ?? ageFrom(worker.birthDate) ?? "",
       worker.birthPlace || "",
       worker.status === "assigned" ? "مسكّن" : worker.status === "removed" ? "مستبعد" : worker.status || "",
       worker.gateStatus === "approved" ? "معتمد" : worker.gateStatus || "",
@@ -241,8 +337,12 @@ export default function ContractorPortalPage() {
         <PageHead eyebrow="بوابة المتعهد" title="بوابة المتعهد" subtitle="متابعة العمالة والطلبات" />
         {error && <ErrorNote message={error} />}
         <EmptyState
-          title="لا يوجد متعهد مرتبط بهذا الحساب"
-          hint="تواصل مع مدير النظام لربط حسابك بمتعهد، أو افتح البوابة من صفحة المتعهدين"
+          title={data.portalClosed ? "البوابة مغلقة حالياً" : "لا يوجد متعهد مرتبط بهذا الحساب"}
+          hint={
+            data.portalClosed
+              ? "أُغلقت بوابة المتعهدين/المقاولين من مدير النظام مؤقتاً — تواصل معه لإعادة فتحها"
+              : "تواصل مع مدير النظام لربط حسابك بمتعهد، أو افتح البوابة من صفحة المتعهدين"
+          }
         />
       </>
     );
@@ -322,18 +422,23 @@ export default function ContractorPortalPage() {
               <div className="table-scroll">
                 <table className="residents-table">
                   <thead>
-                    <tr><th>العامل</th><th>المسمى</th><th>اسم السكن</th><th>الغرفة</th><th>السرير</th><th>الحالة</th><th>البطاقة</th></tr>
+                    <tr><th>العامل</th><th>المسمى</th><th>البطاقة</th><th>تاريخ الميلاد</th><th>العمر</th><th>مكان الميلاد</th><th>اسم السكن</th><th>الغرفة</th><th>السرير</th><th>الحالة</th><th>كود مراقب الزوار</th><th>كود مراقب السكن</th></tr>
                   </thead>
                   <tbody>
                     {filteredWorkers.map((worker) => (
                       <tr key={worker.id}>
                         <td><strong>{worker.name}</strong><small className="block-note">{worker.company}</small></td>
                         <td>{worker.jobTitle || "—"}</td>
+                        <td>{worker.cardNumber || "—"}</td>
+                        <td>{worker.birthDate ? formatDate(worker.birthDate) : "—"}</td>
+                        <td>{worker.age ?? ageFrom(worker.birthDate) ?? "—"}</td>
+                        <td>{worker.birthPlace || "—"}</td>
                         <td>{worker.housing?.buildingName || "غير مسكن"}</td>
                         <td>{worker.housing?.roomName || "—"}</td>
                         <td>{worker.housing?.bedLabel || "—"}</td>
                         <td><Badge tone={statusTone(worker.attendanceStatus || worker.baseStatus)}>{worker.attendanceStatus || worker.baseStatus || "—"}</Badge></td>
-                        <td>{worker.cardNumber || "—"}</td>
+                        <td>{worker.visitorCode || worker.employeeCode || "—"}</td>
+                        <td>{worker.housingCode || "—"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -348,6 +453,13 @@ export default function ContractorPortalPage() {
 
       {tab === "registered" && (
         <>
+          <div className="stats-grid stats-grid-4">
+            <StatCard icon={UsersRound} label="العمال المسكّنون" value={formatNumber(workers.length)} tone="success" hint="الموجودون فعلياً في السكن" />
+            <StatCard icon={ClipboardList} label="سجل العمال" value={formatNumber(registered.length)} tone="primary" hint={`${formatNumber(assignedRegistered)} مسكّن · ${formatNumber(removedRegistered)} مستبعد`} />
+            <StatCard icon={FileText} label="الطلبات الجارية" value={formatNumber(pending.length)} tone="warn" hint="بانتظار استكمال الاعتمادات" />
+            <StatCard icon={CheckCircle2} label="المكتملة" value={formatNumber(doneRequests.length)} tone="success" hint="طلبات منتهية بالاعتماد" />
+            <StatCard icon={XCircle} label="المستبعدون/المرفوضون" value={formatNumber(rejectedRequests.length)} tone="danger" hint="طلبات مرفوضة" />
+          </div>
           <section className="form-panel filters-panel">
             <div className="filters-row">
               <TextInput placeholder="بحث بالاسم أو البطاقة أو الكود..." value={registeredQuery} onChange={(event) => setRegisteredQuery(event.target.value)} />
@@ -368,16 +480,19 @@ export default function ContractorPortalPage() {
               <div className="table-scroll">
                 <table className="residents-table">
                   <thead>
-                    <tr><th>الاسم</th><th>المسمى</th><th>البطاقة</th><th>كود الموظف</th><th>الميلاد</th><th>الحالة</th><th>البوابة</th><th>السكن</th></tr>
+                    <tr><th>الاسم</th><th>المسمى</th><th>البطاقة</th><th>كود مراقب الزوار</th><th>كود مراقب السكن</th><th>تاريخ الميلاد</th><th>العمر</th><th>مكان الميلاد</th><th>الحالة</th><th>البوابة</th><th>السكن</th></tr>
                   </thead>
                   <tbody>
                     {filteredRegistered.map((worker) => (
                       <tr key={worker.id}>
-                        <td><strong>{worker.fullName}</strong><small className="block-note">{worker.birthPlace || "—"}</small></td>
+                        <td><strong>{worker.fullName}</strong></td>
                         <td>{worker.jobTitle || "—"}</td>
                         <td>{worker.cardNumber || "—"}</td>
-                        <td>{worker.employeeCode || "—"}</td>
+                        <td>{worker.visitorCode || worker.employeeCode || "—"}</td>
+                        <td>{worker.housingCode || "—"}</td>
                         <td>{worker.birthDate ? formatDate(worker.birthDate) : "—"}</td>
+                        <td>{worker.age ?? ageFrom(worker.birthDate) ?? "—"}</td>
+                        <td>{worker.birthPlace || "—"}</td>
                         <td>
                           <Badge tone={statusTone(worker.status)}>
                             {worker.status === "assigned" ? "مسكّن" : worker.status === "removed" ? "مستبعد" : worker.status || "—"}
@@ -399,7 +514,22 @@ export default function ContractorPortalPage() {
       )}
 
       {(tab === "requests" || tab === "done" || tab === "rejected") && (
-        <section className="table-card">
+        <>
+          <section className="form-panel filters-panel">
+            <div className="filters-row">
+              <span className="muted">تصدير كل طلبات هذا التبويب ({formatNumber(tab === "requests" ? pending.length : tab === "done" ? doneRequests.length : rejectedRequests.length)})</span>
+              <div className="filters-spacer" />
+              <div className="filters-foot inline">
+                <button type="button" className="secondary-btn" onClick={() => runRequestExport("excel")} disabled={exporting}>
+                  <Download size={16} /> {exporting ? "جارٍ التصدير..." : "إكسل"}
+                </button>
+                <button type="button" className="secondary-btn" onClick={() => runRequestExport("pdf")} disabled={exporting}>
+                  <FileText size={16} /> PDF
+                </button>
+              </div>
+            </div>
+          </section>
+          <section className="table-card">
           {(tab === "requests" ? pending : tab === "done" ? doneRequests : rejectedRequests).length ? (
             <div className="table-scroll">
               <table className="residents-table">
@@ -418,7 +548,16 @@ export default function ContractorPortalPage() {
                       <td><Badge tone={statusTone(request.stage)} dot>{request.stageLabel || stageLabel(request.stage)}</Badge></td>
                       <td>{request.bedLabel ? `${request.bedLabel}${request.roomName ? ` · ${request.roomName}` : ""}` : "—"}</td>
                       <td>{timeAgo(request.createdAt)}</td>
-                      <td><button type="button" className="secondary-btn small-btn" onClick={() => setDetail(request)}>تفاصيل</button></td>
+                      <td>
+                        <div className="row-actions">
+                          <button type="button" className="secondary-btn small-btn" onClick={() => setDetail(request)}>تفاصيل</button>
+                          {tab === "requests" && canEdit(request) && (
+                            <button type="button" className="secondary-btn small-btn" onClick={() => openEdit(request)}>
+                              <Pencil size={14} /> تعديل
+                            </button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -432,6 +571,7 @@ export default function ContractorPortalPage() {
             />
           )}
         </section>
+        </>
       )}
 
       {/* ------------------------------- طلب جديد ------------------------------- */}
@@ -505,6 +645,50 @@ export default function ContractorPortalPage() {
         {formError && <Alert tone="danger">{formError}</Alert>}
       </Modal>
 
+      {/* ------------------------------ تعديل الطلب ------------------------------ */}
+      <Modal
+        open={!!editTarget}
+        title="تعديل الطلب"
+        subtitle={editTarget ? `${editTarget.typeLabel || (editTarget.requestType === "new_worker" ? "إضافة عامل" : "استبعاد عامل")} — ${portal.contractor.name}` : undefined}
+        onClose={() => setEditTarget(null)}
+        wide
+        footer={
+          <>
+            <button type="button" className="secondary-btn" onClick={() => setEditTarget(null)}>إلغاء</button>
+            <button type="button" className="primary-btn" onClick={submitEdit} disabled={editSaving || offline}>
+              <Pencil size={16} /> {editSaving ? "جارٍ الحفظ..." : "حفظ التعديلات"}
+            </button>
+          </>
+        }
+      >
+        <div className="form-grid">
+          <Field label="اسم العامل" required>
+            <TextInput value={editDraft.workerName} onChange={(event) => setEditDraft({ ...editDraft, workerName: event.target.value })} />
+          </Field>
+          <Field label="المسمى الوظيفي">
+            <TextInput value={editDraft.jobTitle} onChange={(event) => setEditDraft({ ...editDraft, jobTitle: event.target.value })} />
+          </Field>
+          <Field label="رقم البطاقة" required={editTarget?.requestType === "new_worker"}>
+            <TextInput value={editDraft.workerCardNumber} onChange={(event) => setEditDraft({ ...editDraft, workerCardNumber: event.target.value })} />
+          </Field>
+          {editTarget?.requestType === "new_worker" && (
+            <>
+              <Field label="تاريخ الميلاد" required>
+                <TextInput type="date" value={editDraft.workerBirthDate} onChange={(event) => setEditDraft({ ...editDraft, workerBirthDate: event.target.value })} />
+              </Field>
+              <Field label="مكان الميلاد" required>
+                <TextInput value={editDraft.workerBirthPlace} onChange={(event) => setEditDraft({ ...editDraft, workerBirthPlace: event.target.value })} />
+              </Field>
+            </>
+          )}
+          <Field label="سبب الطلب / ملاحظات" className="full">
+            <TextArea rows={3} value={editDraft.reason} onChange={(event) => setEditDraft({ ...editDraft, reason: event.target.value })} />
+          </Field>
+        </div>
+        <Alert tone="info">يمكن تعديل بيانات الطلب إلى أن يعتمده مدير الإدارة — بعد الاعتماد لا يُسمح بالتعديل.</Alert>
+        {editError && <Alert tone="danger">{editError}</Alert>}
+      </Modal>
+
       {/* -------------------------------- التفاصيل ------------------------------- */}
       <Modal
         open={!!detail}
@@ -514,6 +698,20 @@ export default function ContractorPortalPage() {
         footer={
           <>
             <button type="button" className="secondary-btn" onClick={() => setDetail(null)}>إغلاق</button>
+            {canEdit(detail) && (
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => {
+                  const target = detail;
+                  setDetail(null);
+                  if (target) openEdit(target);
+                }}
+                disabled={offline}
+              >
+                <Pencil size={16} /> تعديل الطلب
+              </button>
+            )}
             <button
               type="button"
               className="secondary-btn"
@@ -533,7 +731,17 @@ export default function ContractorPortalPage() {
                 { label: "النوع", value: detail.typeLabel || (detail.requestType === "new_worker" ? "إضافة عامل" : "استبعاد عامل") },
                 { label: "المرحلة", value: <Badge tone={statusTone(detail.stage)}>{detail.stageLabel || stageLabel(detail.stage)}</Badge> },
                 { label: "رقم البطاقة", value: detail.workerCardNumber || "—" },
-                { label: "كود الموظف", value: detail.employeeCode ? detail.employeeCode : "يُدخله مراقب الزوار عند الاعتماد" },
+                { label: "كود مراقب الزوار", value: detail.employeeCode ? detail.employeeCode : "يُدخله مراقب الزوار عند الاعتماد" },
+                { label: "كود مراقب السكن", value: detail.housingCode ? detail.housingCode : "يُدخله مراقب السكن عند الاعتماد" },
+                {
+                  label: "حالة الأكواد",
+                  value:
+                    detail.employeeCode && detail.housingCode
+                      ? detail.employeeCode === detail.housingCode
+                        ? "الأكواد مطابقة"
+                        : "الأكواد مختلفة"
+                      : "—",
+                },
                 { label: "تاريخ الميلاد", value: detail.workerBirthDate ? formatDate(detail.workerBirthDate) : "—" },
                 { label: "مكان الميلاد", value: detail.workerBirthPlace || "—" },
                 { label: "السكن المحدد", value: detail.bedLabel ? `${detail.bedLabel}${detail.roomName ? ` · ${detail.roomName}` : ""}` : "يظهر بعد اكتمال الاعتمادات" },
@@ -584,7 +792,7 @@ export default function ContractorPortalPage() {
                     <span className={`timeline-dot ${entry.action === "rejected" ? "bad" : ""}`} />
                     <div>
                       <strong>{entry.by || "النظام"}</strong>
-                      <p>{entry.action === "approved" ? "اعتماد" : entry.action === "rejected" ? "رفض" : "إرسال"} · {stageLabel(entry.stage)}</p>
+                      <p>{entry.action === "approved" ? "اعتماد" : entry.action === "rejected" ? "رفض" : entry.action === "updated" ? "تعديل" : "إرسال"} · {stageLabel(entry.stage)}</p>
                       {entry.notes && <p className="muted">{entry.notes}</p>}
                       <small>{formatDateTime(entry.at)}</small>
                     </div>

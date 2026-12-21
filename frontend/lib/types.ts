@@ -69,6 +69,10 @@ export type Bed = {
 export type Resident = {
   id: string;
   employeeCode: string;
+  visitorCode?: string;
+  housingCode?: string;
+  codesMatch?: boolean | null;
+  codeNote?: string;
   name: string;
   jobTitle?: string;
   company?: string;
@@ -151,6 +155,7 @@ export type Contractor = {
   id: string;
   name: string;
   contractorType?: string;
+  contractorClass?: string;
   department?: string;
   contactPhone?: string;
   contactEmail?: string;
@@ -251,6 +256,10 @@ export type ContractorWorker = {
   company?: string;
   jobTitle?: string;
   employeeCode?: string;
+  visitorCode?: string;
+  housingCode?: string;
+  codesMatch?: boolean | null;
+  codeNote?: string;
   status?: string;
   gateStatus?: string;
   awarenessStatus?: string;
@@ -260,6 +269,7 @@ export type ContractorWorker = {
   cardNumber?: string;
   birthDate?: string | null;
   birthPlace?: string;
+  age?: number | null;
   location?: string;
   attendanceStatus?: string;
   baseStatus?: string;
@@ -324,6 +334,8 @@ export type Settings = {
   notifyOnLowVacancy?: boolean;
   requireEmployeeCode?: boolean;
   minWorkerAge?: number;
+  smsTemplates?: { stage?: string; done?: string; rejected?: string };
+  portals?: { guests?: boolean; employees?: boolean; contractors?: boolean; subcontractors?: boolean };
   features?: Record<string, boolean>;
 };
 
@@ -348,6 +360,8 @@ export type Bootstrap = {
   auditLog?: AuditEntry[];
   tree?: BuildingTree[];
   contractorPortal?: ContractorPortal | null;
+  portalClosed?: boolean;
+  smsContacts?: Array<{ id: string; name: string; phone: string; department?: string }>;
   meta: {
     mode: string;
     serverTime: string;
@@ -355,6 +369,7 @@ export type Bootstrap = {
     counts: Record<string, number>;
     pendingCounts: Record<string, number>;
     role: "staff" | "contractor";
+    revision?: number;
     canViewAudit?: boolean;
     canManageUsers?: boolean;
     canManageSettings?: boolean;

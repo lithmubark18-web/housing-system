@@ -11,7 +11,7 @@ from app.core.permissions import (
     effective_permissions,
     public_user,
 )
-from app.core.security import hash_password
+from app.core.security import hash_password, password_problem
 from app.core.state import contractor_department_for_name
 from app.services.common import (
     ServiceError,
@@ -94,8 +94,9 @@ def create_user(data: dict[str, Any], payload: dict[str, Any], actor: dict[str, 
         raise ServiceError("اسم المستخدم لا يجب أن يحتوي مسافات")
     if _username_taken(data, username):
         raise ServiceError("اسم المستخدم مستخدم مسبقاً", 409)
-    if len(password) < 6:
-        raise ServiceError("كلمة المرور يجب أن تكون 6 أحرف على الأقل")
+    problem = password_problem(password)
+    if problem:
+        raise ServiceError(problem)
     if not by_id(data.get("roles", []), role_id):
         raise ServiceError("الدور المحدد غير موجود", 404)
     housing_type = None
@@ -120,7 +121,12 @@ def create_user(data: dict[str, Any], payload: dict[str, Any], actor: dict[str, 
         "contractorId": contractor.get("id") if contractor else None,
         "contractorName": clean_str((contractor or {}).get("name")),
         "companyName": clean_str(payload.get("companyName")),
-        "department": clean_str(payload.get("department")),
+        # إدارة حساب المتعهد تُشتق دائماً من سجل المتعهد المرتبط به ولا تُقبل يدوياً.
+        "department": (
+            clean_str((contractor or {}).get("department"))
+            if contractor
+            else clean_str(payload.get("department"))
+        ),
         "permissionIds": [],
         "isActive": payload.get("isActive", True) is not False,
         "mustChangePassword": bool(payload.get("mustChangePassword")),
@@ -173,7 +179,14 @@ def update_user(data: dict[str, Any], user: dict[str, Any], payload: dict[str, A
         user["phone"] = clean_str(payload.get("phone"))
     if "companyName" in payload:
         user["companyName"] = clean_str(payload.get("companyName"))
-    if "department" in payload:
+    linked = contractor_by_id(data, user.get("contractorId")) if user.get("contractorId") else None
+    if str(user.get("roleId") or "") == "r_contractor" and not linked:
+        raise ServiceError("يجب ربط حساب المتعهد بمتعهد موجود")
+    if linked is not None:
+        # إدارة حساب المتعهد تُشتق من سجل المتعهد دائماً، وأي قيمة مرسلة يدوياً تُتجاهل.
+        user["department"] = clean_str(linked.get("department"))
+        user["contractorName"] = clean_str(linked.get("name"))
+    elif "department" in payload:
         user["department"] = clean_str(payload.get("department"))
     if "isActive" in payload:
         active = payload.get("isActive") is not False
@@ -184,8 +197,9 @@ def update_user(data: dict[str, Any], user: dict[str, Any], payload: dict[str, A
         user["isActive"] = active
     password = str(payload.get("password") or "")
     if password:
-        if len(password) < 6:
-            raise ServiceError("كلمة المرور يجب أن تكون 6 أحرف على الأقل")
+        problem = password_problem(password)
+        if problem:
+            raise ServiceError(problem)
         user["passwordHash"] = hash_password(password)
         user["tokenVersion"] = int_value(user.get("tokenVersion")) + 1
         user["mustChangePassword"] = bool(payload.get("mustChangePassword", False))
@@ -216,8 +230,9 @@ def delete_user(data: dict[str, Any], user: dict[str, Any], actor: dict[str, Any
 
 
 def reset_user_password(data: dict[str, Any], user: dict[str, Any], password: str, actor: dict[str, Any] | None = None) -> None:
-    if len(password) < 6:
-        raise ServiceError("كلمة المرور يجب أن تكون 6 أحرف على الأقل")
+    problem = password_problem(password)
+    if problem:
+        raise ServiceError(problem)
     user["passwordHash"] = hash_password(password)
     user["tokenVersion"] = int_value(user.get("tokenVersion")) + 1
     user["mustChangePassword"] = True
@@ -303,6 +318,11 @@ def create_contractor(data: dict[str, Any], payload: dict[str, Any], actor: dict
         "id": new_id("ctr_"),
         "name": name,
         "contractorType": clean_str(payload.get("contractorType")) or "general",
+        "contractorClass": (
+            clean_str(payload.get("contractorClass"))
+            if clean_str(payload.get("contractorClass")) in {"متعهد", "مقاول"}
+            else "متعهد"
+        ),
         "department": (
             clean_str(payload.get("department"))
             or contractor_department_for_name(name)
@@ -344,12 +364,26 @@ def update_contractor(data: dict[str, Any], contractor: dict[str, Any], payload:
     for field, default in (("contractorType", "general"), ("contactPhone", ""), ("contactEmail", ""), ("status", "active"), ("notes", "")):
         if field in payload:
             contractor[field] = clean_str(payload.get(field)) or default
+    if "contractorClass" in payload:
+        value = clean_str(payload.get("contractorClass"))
+        contractor["contractorClass"] = value if value in {"متعهد", "مقاول"} else "متعهد"
     if "department" in payload:
         department = clean_str(payload.get("department"))
         contractor["department"] = department or contractor_department_for_name(str(contractor.get("name") or ""))
     if "bedQuota" in payload:
         contractor["bedQuota"] = max(0, int_value(payload.get("bedQuota")))
     contractor["updatedAt"] = now_iso()
+    # مصدر الحقيقة لإدارة الحساب هو سجل المتعهد: ننشرها فوراً على كل حسابات الدخول المرتبطة.
+    department = clean_str(contractor.get("department"))
+    contractor_name = clean_str(contractor.get("name"))
+    for linked_user in data.get("users", []):
+        if str(linked_user.get("contractorId")) != str(contractor.get("id")):
+            continue
+        if clean_str(linked_user.get("department")) != department:
+            linked_user["department"] = department
+        if clean_str(linked_user.get("contractorName")) != contractor_name:
+            linked_user["contractorName"] = contractor_name
+        linked_user["updatedAt"] = now_iso()
     add_audit(data, actor, "contractor_updated", "contractor", contractor.get("id"), {"name": contractor.get("name")})
     return contractor
 
@@ -390,7 +424,7 @@ def unlink_resident(data: dict[str, Any], resident: dict[str, Any], actor: dict[
 SETTING_KEYS = {
     "orgName", "orgSubtitle", "buildingLabel", "defaultPageSize",
     "lowVacancyThreshold", "notifyOnRequestStage", "notifyOnLowVacancy",
-    "requireEmployeeCode", "minWorkerAge", "maxWorkerAge",
+    "requireEmployeeCode", "minWorkerAge", "maxWorkerAge", "smsTemplates", "portals",
 }
 
 
@@ -404,6 +438,18 @@ def update_settings(data: dict[str, Any], payload: dict[str, Any], actor: dict[s
             settings[key] = max(1, int_value(value, int_value(settings.get(key), 1)))
         elif key in {"notifyOnRequestStage", "notifyOnLowVacancy", "requireEmployeeCode"}:
             settings[key] = payload.get(key) is not False
+        elif key == "smsTemplates":
+            incoming = value if isinstance(value, dict) else {}
+            templates = settings.setdefault("smsTemplates", {})
+            for template_key in ("stage", "done", "rejected"):
+                if template_key in incoming:
+                    templates[template_key] = clean_str(incoming.get(template_key))[:500]
+        elif key == "portals":
+            incoming = value if isinstance(value, dict) else {}
+            portals = settings.setdefault("portals", {})
+            for portal_key in ("guests", "employees", "contractors", "subcontractors"):
+                if portal_key in incoming:
+                    portals[portal_key] = incoming.get(portal_key) is not False
         else:
             settings[key] = clean_str(value)
     if isinstance(payload.get("features"), dict):
@@ -444,13 +490,15 @@ def contractor_portal(data: dict[str, Any], contractor_id: Any) -> dict[str, Any
             or f"card:{clean_str(worker.get('cardNumber'))}" in removal_pending_keys
         )
 
-    from app.services.housing import building_by_id, bed_by_id, room_by_id
+    from app.services.housing import building_by_id, bed_by_id, room_by_id, supervisor_codes
 
     from app.services.common import age_on, normalize_card
 
     worker_rows: list[dict[str, Any]] = []
     for worker in workers:
         row = dict(worker)
+        row.update(supervisor_codes(data, worker))
+        row["age"] = age_on(worker.get("birthDate"))
         onRemovalCall = is_removal_pending(worker)
         row["onRemovalCall"] = onRemovalCall
         bed = bed_by_id(data, worker.get("bedId"))
@@ -513,6 +561,15 @@ def contractor_portal(data: dict[str, Any], contractor_id: Any) -> dict[str, Any
             else:
                 row["housing"] = None
                 row["location"] = "غير مسكن"
+            lookup = dict(w)
+            lookup["name"] = w.get("fullName")
+            if matched_resident:
+                for key in ("id", "contractorId", "cardNumber", "employeeCode", "visitorCode", "housingCode"):
+                    if matched_resident.get(key):
+                        lookup[key] = matched_resident.get(key)
+            row.update(supervisor_codes(data, lookup))
+            if not clean_str(row.get("employeeCode")):
+                row["employeeCode"] = clean_str(row.get("visitorCode"))
             row["onRemovalCall"] = (
                 f"card:{clean_str(row.get('cardNumber'))}" in removal_pending_keys
                 or f"name:{clean_str(row.get('fullName'))}" in removal_pending_keys

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.api.deps import require_any_permission, require_permission
+from app.core.portals import require_portal
 from app.core.state import store
 from app.core.housing_scope import scoped_data
 from app.core.housing_scope import (
@@ -23,7 +24,11 @@ from app.services.guests import (
 )
 from app.services.common import clean_str, paged
 
-router = APIRouter(prefix="/api/guests", tags=["guests"])
+router = APIRouter(
+    prefix="/api/guests",
+    tags=["guests"],
+    dependencies=[Depends(require_portal("guests"))],
+)
 
 
 class GuestCreate(BaseModel):

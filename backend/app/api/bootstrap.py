@@ -7,11 +7,12 @@ from fastapi import APIRouter, Depends
 from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.permissions import PERMISSION_IDS, PERMISSION_LABELS, effective_permissions, public_user
+from app.core.portals import contractor_portal_key, portal_enabled
 from app.core.state import counts, store
 from app.services.admin import contractor_portal
 from app.services.common import clean_str, is_staff, now_iso, notifications_for
 from app.services.contractor_requests import pending_counts, request_payload
-from app.services.housing import buildings_tree, contractor_payload, resident_payload
+from app.services.housing import buildings_tree, contractor_by_id, contractor_payload, resident_payload
 
 from app.core.housing_scope import scoped_data
 
@@ -46,10 +47,38 @@ def _contractor_meta(portal: dict[str, Any] | None) -> tuple[dict[str, int], dic
 
 
 def _contractor_bootstrap(data: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
-    portal = contractor_portal(data, user.get("contractorId")) if user.get("contractorId") else None
+    contractor = contractor_by_id(data, user.get("contractorId")) if user.get("contractorId") else None
+    portal_open = bool(contractor) and portal_enabled(data, contractor_portal_key(contractor))
+    portal = contractor_portal(data, user.get("contractorId")) if contractor and portal_open else None
     if portal:
         portal["requests"] = [request_payload(data, r) for r in portal.get("requests", [])]
     contractor_counts, contractor_pending = _contractor_meta(portal)
+    # جهات الاتصال المسموح لها باعتماد طلبات هذا المتعهد (لمدير الإدارة نفسه)
+    # حتى يستطيع جهاز المتعهد إرسال SMS عند تقديم الطلب. لا تُرسل بقية بيانات المستخدمين.
+    contractor_department = " ".join(
+        clean_str(((portal or {}).get("contractor") or {}).get("department")).casefold().split()
+    )
+    sms_contacts: list[dict[str, Any]] = []
+    for account in data.get("users", []):
+        if account.get("isActive", True) is False:
+            continue
+        phone = clean_str(account.get("phone"))
+        if not phone:
+            continue
+        perms = set(effective_permissions(account, data.get("roles", [])))
+        if "requests.department" not in perms:
+            continue
+        account_department = " ".join(clean_str(account.get("department")).casefold().split())
+        if contractor_department and account_department != contractor_department:
+            continue
+        sms_contacts.append(
+            {
+                "id": account.get("id"),
+                "name": clean_str(account.get("name")),
+                "phone": phone,
+                "department": clean_str(account.get("department")),
+            }
+        )
     return {
         "schemaVersion": data.get("schemaVersion", 3),
         "generatedAt": now_iso(),
@@ -57,6 +86,8 @@ def _contractor_bootstrap(data: dict[str, Any], user: dict[str, Any]) -> dict[st
         "settings": data.get("settings", {}),
         "permissions": _permission_catalog(),
         "contractorPortal": portal,
+        "portalClosed": not portal_open,
+        "smsContacts": sms_contacts,
         "notifications": notifications_for(data, user, data.get("roles", [])),
         "meta": {
             "mode": store.mode,
@@ -65,6 +96,7 @@ def _contractor_bootstrap(data: dict[str, Any], user: dict[str, Any]) -> dict[st
             "counts": contractor_counts,
             "pendingCounts": contractor_pending,
             "role": "contractor",
+            "revision": store.revision,
         },
     }
 
@@ -108,6 +140,7 @@ def bootstrap(user: dict[str, Any] = Depends(get_current_user)):
             "counts": counts(data),
             "pendingCounts": pending_counts(data),
             "role": "staff",
+            "revision": store.revision,
             "canViewAudit": "audit.view" in permissions,
             "canManageUsers": "admin.users" in permissions,
             "canManageSettings": "admin.settings" in permissions,
@@ -137,4 +170,5 @@ def version(user: dict[str, Any] = Depends(get_current_user)):
         "counts": version_counts,
         "pendingCounts": version_pending,
         "mode": store.mode,
+        "revision": store.revision,
     }

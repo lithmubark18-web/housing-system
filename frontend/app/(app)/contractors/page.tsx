@@ -72,6 +72,7 @@ const CONTRACTOR_DEPARTMENTS = [
 const EMPTY_CONTRACTOR = {
   name: "",
   contractorType: "general",
+  contractorClass: "متعهد",
   department: "",
   contactPhone: "",
   contactEmail: "",
@@ -189,6 +190,7 @@ export default function ContractorsPage() {
     setDraft({
       name: contractor.name,
       contractorType: contractor.contractorType || "general",
+      contractorClass: contractor.contractorClass === "مقاول" ? "مقاول" : "متعهد",
       department: contractor.department || "",
       contactPhone: contractor.contactPhone || "",
       contactEmail: contractor.contactEmail || "",
@@ -217,6 +219,7 @@ export default function ContractorsPage() {
       const payload = {
         name: draft.name.trim(),
         contractorType: draft.contractorType,
+        contractorClass: draft.contractorClass,
         department: draft.department,
         contactPhone: draft.contactPhone.trim(),
         contactEmail: draft.contactEmail.trim(),
@@ -458,6 +461,7 @@ export default function ContractorsPage() {
             <InfoGrid
               items={[
                 { label: "النوع", value: typeLabel(detail.contractorType) },
+                { label: "التصنيف", value: detail.contractorClass || "متعهد" },
                 { label: "الإدارة", value: detail.department || "—" },
                 { label: "الحالة", value: <Badge tone={detail.status === "inactive" ? "bad" : "good"}>{detail.status === "inactive" ? "موقوف" : "نشط"}</Badge> },
                 { label: "الجوال", value: detail.contactPhone || "—" },
@@ -561,7 +565,17 @@ export default function ContractorsPage() {
           <Field label="نوع المتعهد">
             <Select value={draft.contractorType} onChange={(event) => setDraft({ ...draft, contractorType: event.target.value })} options={CONTRACTOR_TYPES} />
           </Field>
-          <Field label="الإدارة" required hint="تحدد مسار اعتماد الطلبات — مدير الإدارة يراجعها قبل مشرف الأمن">
+          <Field label="التصنيف" hint="يحدد البوابة: المتعهدون أو المقاولون">
+            <Select
+              value={draft.contractorClass}
+              onChange={(event) => setDraft({ ...draft, contractorClass: event.target.value })}
+              options={[
+                { value: "متعهد", label: "متعهد" },
+                { value: "مقاول", label: "مقاول" },
+              ]}
+            />
+          </Field>
+          <Field label="الإدارة" required hint="تحدد مسار اعتماد الطلبات — مدير الإدارة يراجعها قبل مشرف الأمن. تغييرها يحدّث إدارة حسابات الدخول المرتبطة بهذا المتعهد تلقائياً">
             <Select
               value={draft.department}
               onChange={(event) => setDraft({ ...draft, department: event.target.value })}
