@@ -1,0 +1,779 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  Building2,
+  CheckCircle2,
+  Database,
+  HardDrive,
+  KeyRound,
+  LogOut,
+  Palette,
+  RefreshCw,
+  Save,
+  Server,
+  Settings2,
+  ShieldCheck,
+  Smartphone,
+  UserRound,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
+import { logoutAllDevices, saveSettings } from "@/lib/api";
+import { clearCachedSnapshot, clearPinSkip, clearLocalPin, hasLocalPin, getConfig, normalizeBaseUrl, saveConfig, setLocalPin } from "@/lib/offlineStore";
+import { formatDateTime, formatNumber, timeAgo } from "@/lib/format";
+import { routePath } from "@/lib/nav";
+import { can, roleLabel } from "@/lib/permissions";
+import { useApp } from "@/lib/store";
+import type { Settings } from "@/lib/types";
+import ThemePicker from "@/components/ThemePicker";
+import {
+  flushSmsQueue,
+  listSims,
+  normalizePhone,
+  requestSmsPermission,
+  saveSelectedSim,
+  selectedSim,
+  sendSms,
+  smsPermission,
+  smsQueue,
+  smsSupported,
+  type SimInfo,
+  type SmsPermission,
+} from "@/lib/sms";
+import {
+  Alert,
+  Badge,
+  EmptyState,
+  ErrorNote,
+  Field,
+  InfoGrid,
+  Loader,
+  PageHead,
+  SectionTitle,
+  Select,
+  TextArea,
+  TextInput,
+} from "@/components/ui";
+
+const FEATURE_LABELS: Record<string, { label: string; hint: string }> = {
+  bedRotations: { label: "تناوب الأسرّة", hint: "جدولة تناوب السكان على الأسرّة وتنفيذها" },
+  auditLog: { label: "سجل العمليات", hint: "تسجيل كل إجراء إداري في النظام" },
+  notifications: { label: "الإشعارات", hint: "تنبيه المستخدمين عند تغيّر مراحل الطلبات" },
+  bulkImport: { label: "الاستيراد المجمّع", hint: "استيراد السكان من ملفات CSV" },
+  contractorPortal: { label: "بوابة المتعهد", hint: "تمكين حسابات المتعهدين من متابعة عمالهم" },
+};
+
+const PORTAL_LABELS: Record<string, { label: string; hint: string }> = {
+  guests: { label: "بوابة الزوار", hint: "تسجيل الزوار وتسكينهم وتمديدهم — إغلاقها يخفي بيانات الزوار" },
+  employees: { label: "بوابة الموظفين الرسميين", hint: "عمال الشركات الرسمية وسكنهم وطلباتهم وتقاريرهم" },
+  contractors: { label: "بوابة المتعهدين", hint: "المتعهدون وعمالهم وطلباتهم — حسب تصنيف «متعهد»" },
+  subcontractors: { label: "بوابة المقاولين", hint: "المقاولون وعمالهم وطلباتهم — حسب تصنيف «مقاول»" },
+};
+
+const SETTINGS_TABS = [
+  { id: "general", label: "المؤسسة والتشغيل", icon: Building2 },
+  { id: "policies", label: "السياسات والخصائص", icon: ShieldCheck },
+  { id: "appearance", label: "المظهر والرسائل", icon: Palette },
+  { id: "profile", label: "الملف الشخصي", icon: UserRound },
+  { id: "system", label: "النظام والجهاز", icon: Smartphone },
+] as const;
+
+type Draft = {
+  orgName: string;
+  orgSubtitle: string;
+  buildingLabel: string;
+  defaultPageSize: string;
+  lowVacancyThreshold: string;
+  minWorkerAge: string;
+  notifyOnRequestStage: boolean;
+  notifyOnLowVacancy: boolean;
+  requireEmployeeCode: boolean;
+  smsTemplates: { stage: string; done: string; rejected: string };
+  portals: { guests: boolean; employees: boolean; contractors: boolean; subcontractors: boolean };
+  features: Record<string, boolean>;
+};
+
+function toDraft(settings?: Settings | null): Draft {
+  return {
+    orgName: settings?.orgName || "",
+    orgSubtitle: settings?.orgSubtitle || "",
+    buildingLabel: settings?.buildingLabel || "مبنى",
+    defaultPageSize: String(settings?.defaultPageSize ?? 50),
+    lowVacancyThreshold: String(settings?.lowVacancyThreshold ?? 5),
+    minWorkerAge: String(settings?.minWorkerAge ?? 18),
+    notifyOnRequestStage: settings?.notifyOnRequestStage !== false,
+    notifyOnLowVacancy: settings?.notifyOnLowVacancy !== false,
+    requireEmployeeCode: settings?.requireEmployeeCode !== false,
+    smsTemplates: {
+      stage: settings?.smsTemplates?.stage || "",
+      done: settings?.smsTemplates?.done || "",
+      rejected: settings?.smsTemplates?.rejected || "",
+    },
+    portals: {
+      guests: settings?.portals?.guests !== false,
+      employees: settings?.portals?.employees !== false,
+      contractors: settings?.portals?.contractors !== false,
+      subcontractors: settings?.portals?.subcontractors !== false,
+    },
+    features: { ...(settings?.features || {}) },
+  };
+}
+
+export default function SettingsPage() {
+  const { data, user, offline, online, syncedAt, reload, logout } = useApp();
+  const [draft, setDraft] = useState<Draft>(() => toDraft(data?.settings));
+  const [tab, setTab] = useState<(typeof SETTINGS_TABS)[number]["id"]>("general");
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [serverUrl, setServerUrl] = useState("");
+  const [pinDraft, setPinDraft] = useState(["", ""]);
+  const [pinStatus, setPinStatus] = useState("");
+  const [smsAvailable, setSmsAvailable] = useState(false);
+  const [smsPerm, setSmsPerm] = useState<SmsPermission>({ send: false, phone: false });
+  const [sims, setSims] = useState<SimInfo[]>([]);
+  const [simChoice, setSimChoice] = useState<number>(-1);
+  const [smsTo, setSmsTo] = useState("");
+  const [smsText, setSmsText] = useState("رسالة تجريبية من نظام إدارة السكن");
+  const [smsStatus, setSmsStatus] = useState("");
+  const [smsQueued, setSmsQueued] = useState(0);
+
+  const canManage = can(user, "admin.settings");
+  const readOnly = offline || !canManage;
+
+  useEffect(() => {
+    setDraft(toDraft(data?.settings));
+    setDirty(false);
+  }, [data?.settings]);
+
+  useEffect(() => {
+    setServerUrl(getConfig().server_url || "");
+  }, []);
+
+  useEffect(() => {
+    if (!smsSupported()) return;
+    setSmsAvailable(true);
+    setSmsPerm(smsPermission());
+    setSims(listSims());
+    setSimChoice(selectedSim()?.subscriptionId ?? -1);
+    setSmsQueued(smsQueue().length);
+  }, []);
+
+  async function allowSms() {
+    const result = await requestSmsPermission();
+    setSmsPerm(result);
+    if (result.phone) setSims(listSims());
+    setSmsStatus(
+      result.send
+        ? "تم منح إذن إرسال الرسائل النصية"
+        : "لم يُمنح الإذن — يمكنك منحه لاحقاً من إعدادات التطبيق في الجهاز",
+    );
+  }
+
+  function chooseSim(value: number) {
+    setSimChoice(value);
+    const sim = sims.find((item) => item.subscriptionId === value);
+    saveSelectedSim(
+      value >= 0
+        ? {
+            subscriptionId: value,
+            slotIndex: sim?.slotIndex ?? 0,
+            label: sim?.carrierName || sim?.displayName || `شريحة ${value}`,
+          }
+        : null,
+    );
+  }
+
+  async function sendTestSms() {
+    const phone = normalizePhone(smsTo);
+    if (!phone || !smsText.trim()) {
+      setSmsStatus("أدخل رقم المستلم ونص الرسالة");
+      return;
+    }
+    setSmsStatus("جارٍ إرسال الرسالة...");
+    try {
+      await sendSms(simChoice, phone, smsText.trim());
+      setSmsStatus("أُرسلت الرسالة بنجاح");
+    } catch (err) {
+      setSmsStatus(err instanceof Error ? err.message : "تعذر إرسال الرسالة");
+    }
+  }
+
+  async function sendQueuedSms() {
+    const sent = await flushSmsQueue();
+    const left = smsQueue().length;
+    setSmsQueued(left);
+    setSmsStatus(
+      sent > 0
+        ? `أُرسل ${sent} رسالة من الطابور${left ? ` — بقي ${left}` : ""}`
+        : "لم تُرسل أي رسالة — تحقق من الإذن واختيار الشريحة",
+    );
+  }
+
+  const features = useMemo(() => {
+    const known = Object.keys(FEATURE_LABELS);
+    const extras = Object.keys(draft.features).filter((key) => !known.includes(key));
+    return [...known, ...extras];
+  }, [draft.features]);
+
+  function update(patch: Partial<Draft>) {
+    setDraft((current) => ({ ...current, ...patch }));
+    setDirty(true);
+    setNotice("");
+  }
+
+  async function save() {
+    setBusy(true);
+    setError("");
+    try {
+      await saveSettings({
+        orgName: draft.orgName.trim(),
+        orgSubtitle: draft.orgSubtitle.trim(),
+        buildingLabel: draft.buildingLabel.trim() || "مبنى",
+        defaultPageSize: Math.max(1, Number(draft.defaultPageSize) || 50),
+        lowVacancyThreshold: Math.max(1, Number(draft.lowVacancyThreshold) || 5),
+        minWorkerAge: Math.max(1, Number(draft.minWorkerAge) || 18),
+        notifyOnRequestStage: draft.notifyOnRequestStage,
+        notifyOnLowVacancy: draft.notifyOnLowVacancy,
+        requireEmployeeCode: draft.requireEmployeeCode,
+        smsTemplates: draft.smsTemplates,
+        portals: draft.portals,
+        features: draft.features,
+      });
+      await reload();
+      setDirty(false);
+      setNotice("تم حفظ الإعدادات وتطبيقها على النظام");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذر حفظ الإعدادات");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function logoutEverywhere() {
+    if (!window.confirm("تسجيل الخروج من كل الأجهزة؟ ستُنهى الجلسات الحالية والمستقبلية لهذا الحساب.")) return;
+    setBusy(true);
+    try {
+      await logoutAllDevices();
+    } catch {
+      /* سيتم تسجيل الخروج محلياً في كل الأحوال */
+    } finally {
+      setBusy(false);
+      logout();
+    }
+  }
+
+  function clearCache() {
+    if (!window.confirm("مسح النسخة المحفوظة للاستخدام دون إنترنت؟ ستحتاج للاتصال بالخادم لتحميل البيانات لاحقاً.")) return;
+    clearCachedSnapshot();
+    setNotice("تم مسح النسخة المحلية — أعد التحميل للحصول على بيانات جديدة");
+  }
+
+  async function savePin() {
+    if (!user) return;
+    if (pinDraft[0].length !== 4) {
+      setPinStatus("رمز PIN يجب أن يكون 4 أرقام");
+      return;
+    }
+    if (pinDraft[0] !== pinDraft[1]) {
+      setPinStatus("رمز التأكيد غير مطابق");
+      return;
+    }
+    await setLocalPin(pinDraft[0], user.username);
+    clearPinSkip(user.username);
+    setPinDraft(["", ""]);
+    setPinStatus("تم ضبط رمز الدخول دون إنترنت على هذا الجهاز");
+  }
+
+  async function removePin() {
+    if (!user) return;
+    if (!window.confirm(`مسح رمز PIN لحساب ${user.username} على هذا الجهاز؟ لن يتوفر الدخول دون إنترنت حتى إعادة ضبطه.`)) return;
+    clearLocalPin(user.username);
+    setPinStatus("تم مسح رمز PIN من هذا الجهاز");
+  }
+
+  function saveServerUrl() {
+    const value = normalizeBaseUrl(serverUrl);
+    if (value.startsWith("http://")) {
+      let local = false;
+      try {
+        local = ["localhost", "127.0.0.1", "::1", "10.0.2.2"].includes(new URL(value).hostname);
+      } catch {
+        local = false;
+      }
+      if (!local) {
+        setNotice("");
+        setError("رابط الخادم يجب أن يبدأ بـhttps:// — يُسمح بـhttp فقط لـlocalhost أثناء التطوير");
+        return;
+      }
+    }
+    saveConfig({ ...getConfig(), server_url: value });
+    setServerUrl(value);
+    setError("");
+    setNotice(
+      value
+        ? "تم حفظ رابط الخادم على هذا الجهاز — يلزم إعادة تسجيل الدخول لتطبيقه."
+        : "تم مسح رابط الخادم — سيُستخدم أصل الصفحة الحالي.",
+    );
+    if (window.confirm("لتطبيق رابط الخادم الجديد يجب إعادة تسجيل الدخول. هل تريد الخروج الآن؟")) {
+      logout();
+    }
+  }
+
+  if (!data) return <Loader label="جارٍ تحميل الإعدادات..." />;
+
+  return (
+    <>
+      <PageHead
+        eyebrow="الإعدادات"
+        title="إعدادات النظام والملف الشخصي"
+        subtitle={`${data.settings?.orgName || "نظام إدارة السكن"} · ${formatNumber(data.meta?.counts?.users || 0)} مستخدم`}
+        actions={
+          <div className="head-actions">
+            <button type="button" className="secondary-btn" onClick={() => reload()} disabled={busy}>
+              <RefreshCw size={16} /> تحديث
+            </button>
+            {canManage && (
+              <button type="button" className="primary-btn" onClick={save} disabled={busy || !dirty || offline}>
+                <Save size={16} /> {busy ? "جارٍ الحفظ..." : "حفظ التغييرات"}
+              </button>
+            )}
+          </div>
+        }
+      />
+
+      {notice && <Alert tone="success">{notice}</Alert>}
+      <ErrorNote message={error} />
+      {!canManage && <Alert tone="info">يمكنك استعراض الإعدادات فقط — التعديل يتطلب صلاحية إدارة الإعدادات.</Alert>}
+      {offline && <Alert tone="warning">وضع دون إنترنت: التعديلات معطلة حتى يعود الاتصال.</Alert>}
+
+      <div className="settings-main settings-single">
+          <div className="settings-tabs" role="tablist" aria-label="أقسام الإعدادات">
+            {SETTINGS_TABS.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                className={tab === id ? "active" : ""}
+                onClick={() => setTab(id)}
+              >
+                <Icon size={15} /> {label}
+              </button>
+            ))}
+          </div>
+
+          {tab === "appearance" && (
+            <>
+          <section className="form-panel">
+            <SectionTitle title="مظهر التطبيق" hint="اختر لون الواجهة المفضّل — يُحفظ لهذا الحساب على الجهاز" />
+            <ThemePicker />
+          </section>
+
+          {canManage && (
+            <section className="form-panel">
+              <SectionTitle
+                title="قوالب الرسائل النصية (SMS)"
+                hint="تُرسل تلقائياً مع كل انتقال للطلب — تُزامن فوراً إلى كل المستخدمين"
+              />
+              <div className="stack">
+                <Field label="عند وصول الطلب إلى معتمد" hint="تُرسل للمعتمد في المرحلة الحالية">
+                  <TextArea
+                    rows={3}
+                    value={draft.smsTemplates.stage}
+                    disabled={readOnly}
+                    onChange={(event) => update({ smsTemplates: { ...draft.smsTemplates, stage: event.target.value } })}
+                  />
+                </Field>
+                <Field label="عند اكتمال الطلب" hint="تُرسل لحسابات المتعهد المرتبطة بالطلب">
+                  <TextArea
+                    rows={3}
+                    value={draft.smsTemplates.done}
+                    disabled={readOnly}
+                    onChange={(event) => update({ smsTemplates: { ...draft.smsTemplates, done: event.target.value } })}
+                  />
+                </Field>
+                <Field label="عند رفض الطلب" hint="تُرسل لحسابات المتعهد مع سبب الرفض">
+                  <TextArea
+                    rows={3}
+                    value={draft.smsTemplates.rejected}
+                    disabled={readOnly}
+                    onChange={(event) => update({ smsTemplates: { ...draft.smsTemplates, rejected: event.target.value } })}
+                  />
+                </Field>
+              </div>
+              <p className="muted small-text">
+                المتغيرات: {"{workerName}"} اسم العامل، {"{workerFirst}"} الاسم الأول، {"{workerLast}"} الاسم الأخير،{" "}
+                {"{workerCode}"} الكود/البطاقة، {"{workerCodePart}"} «، رقم كوده …» تلقائياً، {"{requestType}"} إضافة/استبعاد،{" "}
+                {"{stageLabel}"} المرحلة، {"{contractor}"} المتعهد، {"{department}"} الإدارة، {"{requestId}"} رقم الطلب،{" "}
+                {"{formNo}"} رقم النموذج، {"{reason}"} سبب الرفض، {"{capacity}"} السعة، {"{freeBeds}"} الأسرّة المتاحة،{" "}
+                {"{totalWorkers}"} العمال المرتبطون، {"{physicalBeds}"} الأسرّة الفعلية، {"{freePhysicalBeds}"} الشاغرة فعلياً.
+              </p>
+            </section>
+          )}
+            </>
+          )}
+
+          {tab === "general" && (
+            <>
+          <section className="form-panel">
+            <SectionTitle title="بيانات المنشأة" hint="تظهر في الترويسة والتقارير" />
+            <div className="form-grid">
+              <Field label="اسم المنشأة">
+                <TextInput value={draft.orgName} disabled={readOnly} onChange={(event) => update({ orgName: event.target.value })} />
+              </Field>
+              <Field label="الوصف المختصر">
+                <TextInput value={draft.orgSubtitle} disabled={readOnly} onChange={(event) => update({ orgSubtitle: event.target.value })} />
+              </Field>
+              <Field label="تسمية المبنى" hint="مثال: مبنى، مجمع، سكن">
+                <TextInput value={draft.buildingLabel} disabled={readOnly} onChange={(event) => update({ buildingLabel: event.target.value })} />
+              </Field>
+            </div>
+          </section>
+
+          <section className="form-panel">
+            <SectionTitle title="الإعدادات التشغيلية" hint="القيم الافتراضية للنماذج والتقارير" />
+            <div className="form-grid">
+              <Field label="حجم الصفحة الافتراضي" hint="عدد السجلات في الجداول">
+                <TextInput type="number" min={1} value={draft.defaultPageSize} disabled={readOnly} onChange={(event) => update({ defaultPageSize: event.target.value })} />
+              </Field>
+              <Field label="حد انخفاض الشواغر" hint="تنبيه عند بقاء أسرّة شاغرة أقل من هذا الرقم">
+                <TextInput type="number" min={1} value={draft.lowVacancyThreshold} disabled={readOnly} onChange={(event) => update({ lowVacancyThreshold: event.target.value })} />
+              </Field>
+              <Field label="أقل عمر للعامل" hint="يُطبّق على طلبات إضافة العمال">
+                <TextInput type="number" min={1} value={draft.minWorkerAge} disabled={readOnly} onChange={(event) => update({ minWorkerAge: event.target.value })} />
+              </Field>
+            </div>
+          </section>
+            </>
+          )}
+
+          {tab === "policies" && (
+            <>
+          <section className="form-panel">
+            <SectionTitle title="التنبيهات والسياسات" hint="تفعيل أو تعطيل قواعد العمل" />
+            <div className="settings-toggles">
+              <label className="toggle-row">
+                <span>
+                  <strong>إشعار تغيّر مرحلة الطلب</strong>
+                  <small>إرسال إشعار للمستخدمين عند انتقال طلب متعهد إلى مرحلة جديدة</small>
+                </span>
+                <input type="checkbox" className="switch" checked={draft.notifyOnRequestStage} disabled={readOnly} onChange={(event) => update({ notifyOnRequestStage: event.target.checked })} />
+              </label>
+              <label className="toggle-row">
+                <span>
+                  <strong>إشعار انخفاض الشواغر</strong>
+                  <small>تنبيه إداري عند اقتراب امتلاء السكن</small>
+                </span>
+                <input type="checkbox" className="switch" checked={draft.notifyOnLowVacancy} disabled={readOnly} onChange={(event) => update({ notifyOnLowVacancy: event.target.checked })} />
+              </label>
+              <label className="toggle-row">
+                <span>
+                  <strong>إلزام الرقم الوظيفي</strong>
+                  <small>لا يمكن اعتماد عامل جديد بدون رقم وظيفي</small>
+                </span>
+                <input type="checkbox" className="switch" checked={draft.requireEmployeeCode} disabled={readOnly} onChange={(event) => update({ requireEmployeeCode: event.target.checked })} />
+              </label>
+            </div>
+          </section>
+
+          <section className="form-panel">
+            <SectionTitle title="خصائص النظام" hint="تفعيل أو تعطيل وحدات متقدمة" />
+            <div className="settings-toggles">
+              {features.map((key) => {
+                const meta = FEATURE_LABELS[key] || { label: key, hint: "خاصية مخصصة" };
+                const value = draft.features[key] !== false;
+                return (
+                  <label className="toggle-row" key={key}>
+                    <span>
+                      <strong>{meta.label}</strong>
+                      <small>{meta.hint}</small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      className="switch"
+                      checked={value}
+                      disabled={readOnly}
+                      onChange={(event) => update({ features: { ...draft.features, [key]: event.target.checked } })}
+                    />
+                  </label>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="form-panel">
+            <SectionTitle title="البوابات" hint="فتح أو إغلاق بيانات كل بوابة — الإغلاق لا يمنع المستخدم من الدخول" />
+            <div className="settings-toggles">
+              {(Object.keys(PORTAL_LABELS) as Array<keyof Draft["portals"]>).map((key) => (
+                <label className="toggle-row" key={key}>
+                  <span>
+                    <strong>{PORTAL_LABELS[key].label}</strong>
+                    <small>{PORTAL_LABELS[key].hint}</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="switch"
+                    checked={draft.portals[key]}
+                    disabled={readOnly}
+                    onChange={(event) => update({ portals: { ...draft.portals, [key]: event.target.checked } })}
+                  />
+                </label>
+              ))}
+            </div>
+            <p className="muted small-text">
+              إغلاق بوابة يخفي بياناتها من التطبيق والتقارير، ويبقى المستخدم قادراً على الدخول ورؤية بقية البوابات
+              حسب صلاحياته. تصنيف المتعهد/المقاول يُضبط من صفحة المتعهدين.
+            </p>
+          </section>
+            </>
+          )}
+
+          {canManage && ["general", "policies", "appearance"].includes(tab) && (
+            <div className="settings-save-bar">
+              <span>{dirty ? "لديك تغييرات غير محفوظة" : "كل التغييرات محفوظة"}</span>
+              <div className="row-actions">
+                <button type="button" className="secondary-btn" onClick={() => { setDraft(toDraft(data.settings)); setDirty(false); }} disabled={busy || !dirty}>
+                  تراجع
+                </button>
+                <button type="button" className="primary-btn" onClick={save} disabled={busy || !dirty || offline}>
+                  <Save size={16} /> حفظ
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === "profile" && (
+            <>
+          <section className="form-panel">
+            <SectionTitle title="الملف الشخصي" />
+            <div className="profile-block">
+              <div className="avatar avatar-lg">{(user?.name || "؟").slice(0, 1)}</div>
+              <div>
+                <strong>{user?.name}</strong>
+                <small>{user?.username}</small>
+                <Badge tone="info">{roleLabel(user?.roleId, user?.roleName)}</Badge>
+              </div>
+            </div>
+            <InfoGrid
+              items={[
+                { label: "الجوال", value: user?.phone || "—" },
+                { label: "المتعهد", value: user?.contractorName || "—" },
+                { label: "آخر دخول", value: user?.lastLoginAt ? timeAgo(user.lastLoginAt) : "—" },
+                { label: "الصلاحيات", value: formatNumber((user?.permissions || []).length) },
+              ]}
+            />
+            <div className="stack">
+              <a className="secondary-btn" href={routePath("/change-password")}>
+                <KeyRound size={16} /> تغيير كلمة المرور
+              </a>
+              <button type="button" className="secondary-btn" onClick={logoutEverywhere} disabled={busy || offline}>
+                <LogOut size={16} /> خروج من كل الأجهزة
+              </button>
+            </div>
+          </section>
+            </>
+          )}
+
+          {tab === "system" && (
+            <>
+          <section className="form-panel">
+            <SectionTitle title="حالة النظام" />
+            <ul className="status-list">
+              <li>
+                <Wifi size={16} />
+                <span>الاتصال</span>
+                <Badge tone={online && !offline ? "good" : "bad"}>{online && !offline ? "متصل" : "دون إنترنت"}</Badge>
+              </li>
+              <li>
+                <Database size={16} />
+                <span>المخزن</span>
+                <Badge tone="info">{data.meta?.mode === "postgres" ? "PostgreSQL" : "JSON محلي"}</Badge>
+              </li>
+              <li>
+                <ShieldCheck size={16} />
+                <span>الإصدار</span>
+                <Badge tone="muted">v{data.meta?.version || "2.2.3"}</Badge>
+              </li>
+              <li>
+                <RefreshCw size={16} />
+                <span>آخر مزامنة</span>
+                <Badge tone="muted">{syncedAt ? timeAgo(syncedAt) : "—"}</Badge>
+              </li>
+              <li>
+                <HardDrive size={16} />
+                <span>سكان مسجّلون</span>
+                <Badge tone="muted">{formatNumber(data.meta?.counts?.residents || 0)}</Badge>
+              </li>
+            </ul>
+            <p className="muted small-text">وقت الخادم: {formatDateTime(data.meta?.serverTime)}</p>
+          </section>
+
+          <section className="form-panel">
+            <SectionTitle title="التطبيق والعمل دون إنترنت" />
+            <p className="muted small-text">
+              يحفظ التطبيق نسخة محلية للعرض دون إنترنت، ويدعم الدخول برمز PIN على الأجهزة. التعديلات تتطلب الاتصال بالخادم.
+            </p>
+            <div className="stack">
+              {can(user, "admin.settings") && (
+                <>
+                  <label className="field">
+                    <span>رابط الخادم (API)</span>
+                    <div className="input-wrap">
+                      <Server size={19} />
+                      <input
+                        value={serverUrl}
+                        onChange={(event) => setServerUrl(event.target.value)}
+                        inputMode="url"
+                        placeholder="https://housing-system-api.onrender.com"
+                      />
+                    </div>
+                  </label>
+                  <small className="muted">
+                    اتركه فارغاً لاستخدام أصل الصفحة. يجب أن يكون الرابط <code>https://</code> للخوادم البعيدة؛
+                    يُسمح بـ<code>http://</code> فقط لـlocalhost أثناء التطوير (مثل <code>adb reverse</code>).
+                  </small>
+                  <button type="button" className="secondary-btn" onClick={saveServerUrl}>
+                    <Save size={16} /> حفظ رابط الخادم
+                  </button>
+                </>
+              )}
+
+              {user && (
+                <>
+                  <Field label={`رمز الدخول دون إنترنت لحساب ${user.username}`} hint={hasLocalPin(user.username) ? "الرمز مضبوط على هذا الجهاز" : "لا يوجد رمز — لن يعمل الدخول دون إنترنت حتى ضبطه"}>
+                    <div className="stack">
+                      <TextInput
+                        inputMode="numeric"
+                        type="password"
+                        value={pinDraft[0]}
+                        onChange={(event) => setPinDraft([event.target.value.replace(/\D/g, "").slice(0, 4), pinDraft[1]])}
+                        placeholder="رمز جديد (4 أرقام)"
+                      />
+                      <TextInput
+                        inputMode="numeric"
+                        type="password"
+                        value={pinDraft[1]}
+                        onChange={(event) => setPinDraft([pinDraft[0], event.target.value.replace(/\D/g, "").slice(0, 4)])}
+                        placeholder="تأكيد الرمز"
+                      />
+                    </div>
+                  </Field>
+                  <div className="row-actions">
+                    <button type="button" className="secondary-btn" onClick={savePin} disabled={offline || !pinDraft[0]}>
+                      <KeyRound size={16} /> {hasLocalPin(user.username) ? "تغيير الرمز" : "ضبط الرمز"}
+                    </button>
+                    {hasLocalPin(user.username) && (
+                      <button type="button" className="danger-btn" onClick={removePin} disabled={offline}>
+                        <WifiOff size={16} /> مسح الرمز
+                      </button>
+                    )}
+                  </div>
+                  {pinStatus && <Alert tone="info">{pinStatus}</Alert>}
+                </>
+              )}
+              <a className="secondary-btn" href={routePath("/about")}>
+                <Smartphone size={16} /> دليل التطبيق
+              </a>
+              <button type="button" className="danger-btn" onClick={clearCache} disabled={busy}>
+                <WifiOff size={16} /> مسح النسخة المحلية
+              </button>
+            </div>
+          </section>
+
+          {smsAvailable && (
+            <section className="form-panel">
+              <SectionTitle
+                title="رسائل SMS من الجهاز"
+                hint="إشعارات نصية من شريحتك عند انتقال الطلبات بين مراحل الاعتماد"
+              />
+              <div className="stack">
+                <div className="chip-row">
+                  <Badge tone={smsPerm.send ? "good" : "warn"} dot>
+                    {smsPerm.send ? "إذن الرسائل ممنوح" : "إذن الرسائل غير ممنوح"}
+                  </Badge>
+                  <Badge tone="info">
+                    {sims.length ? `${formatNumber(sims.length)} شريحة` : "لم تُكتشف شرائح"}
+                  </Badge>
+                </div>
+                {!smsPerm.send && (
+                  <button type="button" className="primary-btn" onClick={allowSms}>
+                    <Smartphone size={16} /> السماح بإرسال الرسائل النصية
+                  </button>
+                )}
+                <Field label="الشريحة المرسلة" hint="اختر الشريحة التي تُرسل منها الرسائل النصية">
+                  <Select
+                    value={String(simChoice)}
+                    onChange={(event) => chooseSim(Number(event.target.value))}
+                    options={[
+                      { value: "-1", label: "الشريحة الافتراضية" },
+                      ...sims.map((sim) => ({
+                        value: String(sim.subscriptionId),
+                        label: `${sim.slotIndex + 1} - ${sim.carrierName || sim.displayName || "شريحة"}`,
+                      })),
+                    ]}
+                  />
+                </Field>
+                <Field label="رقم المستلم (تجربة)">
+                  <TextInput
+                    value={smsTo}
+                    onChange={(event) => setSmsTo(event.target.value)}
+                    inputMode="tel"
+                    placeholder="777123456"
+                  />
+                </Field>
+                <Field label="نص الرسالة">
+                  <TextInput value={smsText} onChange={(event) => setSmsText(event.target.value)} />
+                </Field>
+                <div className="row-actions">
+                  <button type="button" className="secondary-btn" onClick={sendTestSms} disabled={!smsPerm.send}>
+                    إرسال رسالة تجريبية
+                  </button>
+                  {smsQueued > 0 && (
+                    <button type="button" className="primary-btn" onClick={sendQueuedSms} disabled={!smsPerm.send}>
+                      إرسال المعلّق ({formatNumber(smsQueued)})
+                    </button>
+                  )}
+                </div>
+                {smsStatus && <Alert tone="info">{smsStatus}</Alert>}
+                <p className="muted small-text">
+                  تُرسل الرسائل إلى أرقام الجوال المسجّلة في حسابات المستخدمين المعنيين — تأكد من تعبئتها من إدارة
+                  النظام. قد تُحتسب الرسائل على شريحتك حسب مشغل الشبكة.
+                </p>
+              </div>
+            </section>
+          )}
+
+          <section className="form-panel">
+            <SectionTitle title="اختصارات" />
+            <div className="stack">
+              <a className="secondary-btn" href={routePath("/admin")}>
+                <UserRound size={16} /> إدارة المستخدمين
+              </a>
+              <a className="secondary-btn" href={routePath("/reports")}>
+                <Settings2 size={16} /> مركز التقارير
+              </a>
+              <a className="secondary-btn" href={routePath("/housing")}>
+                <Building2 size={16} /> إدارة السكن
+              </a>
+            </div>
+          </section>
+            </>
+          )}
+
+          {tab === "profile" && (
+            <>
+          {!data.settings && <EmptyState title="لا توجد إعدادات محفوظة" hint="ستُستخدم القيم الافتراضية" />}
+          {data.settings && (
+            <div className="settings-ok">
+              <CheckCircle2 size={16} /> الإعدادات مطبّقة على {formatNumber(data.meta?.counts?.users || 0)} مستخدم
+            </div>
+          )}
+            </>
+          )}
+      </div>
+    </>
+  );
+}
