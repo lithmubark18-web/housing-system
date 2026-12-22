@@ -48,7 +48,8 @@ def _contractor_meta(portal: dict[str, Any] | None) -> tuple[dict[str, int], dic
 
 def _contractor_bootstrap(data: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
     contractor = contractor_by_id(data, user.get("contractorId")) if user.get("contractorId") else None
-    portal_open = bool(contractor) and portal_enabled(data, contractor_portal_key(contractor))
+    portal_key = contractor_portal_key(contractor)
+    portal_open = bool(contractor) and (portal_key is None or portal_enabled(data, portal_key))
     portal = contractor_portal(data, user.get("contractorId")) if contractor and portal_open else None
     if portal:
         portal["requests"] = [request_payload(data, r) for r in portal.get("requests", [])]
