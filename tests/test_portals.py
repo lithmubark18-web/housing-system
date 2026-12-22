@@ -62,3 +62,26 @@ def test_contractor_account_sees_closed_notice(client: TestClient, admin_headers
         assert body["user"]["username"] == "ctr01"
     finally:
         _set_portals(client, admin_headers, **original)
+
+
+def test_company_class_is_not_hidden_by_contractor_portals(client: TestClient, admin_headers: dict[str, str]):
+    original = _portals(client, admin_headers)
+    contractor = client.get("/api/contractors", headers=admin_headers).json()["items"][0]
+    contractor_id = contractor["id"]
+    try:
+        updated = client.put(
+            f"/api/contractors/{contractor_id}",
+            json={"contractorClass": "شركة"},
+            headers=admin_headers,
+        )
+        assert updated.status_code == 200, updated.text
+        _set_portals(client, admin_headers, contractors=False, subcontractors=False)
+        body = client.get("/api/bootstrap", headers=admin_headers).json()
+        assert any(str(row.get("id")) == str(contractor_id) for row in body["contractors"])
+    finally:
+        client.put(
+            f"/api/contractors/{contractor_id}",
+            json={"contractorClass": contractor.get("contractorClass") or "متعهد"},
+            headers=admin_headers,
+        )
+        _set_portals(client, admin_headers, **original)

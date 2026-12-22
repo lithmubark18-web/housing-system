@@ -565,13 +565,14 @@ export default function ContractorsPage() {
           <Field label="نوع المتعهد">
             <Select value={draft.contractorType} onChange={(event) => setDraft({ ...draft, contractorType: event.target.value })} options={CONTRACTOR_TYPES} />
           </Field>
-          <Field label="التصنيف" hint="يحدد البوابة: المتعهدون أو المقاولون">
+          <Field label="التصنيف" hint="شركة أو متعهد أو مقاول — يحدد البوابة التابعة له">
             <Select
               value={draft.contractorClass}
               onChange={(event) => setDraft({ ...draft, contractorClass: event.target.value })}
               options={[
                 { value: "متعهد", label: "متعهد" },
                 { value: "مقاول", label: "مقاول" },
+                { value: "شركة", label: "شركة" },
               ]}
             />
           </Field>

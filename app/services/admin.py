@@ -320,7 +320,7 @@ def create_contractor(data: dict[str, Any], payload: dict[str, Any], actor: dict
         "contractorType": clean_str(payload.get("contractorType")) or "general",
         "contractorClass": (
             clean_str(payload.get("contractorClass"))
-            if clean_str(payload.get("contractorClass")) in {"متعهد", "مقاول"}
+            if clean_str(payload.get("contractorClass")) in {"شركة", "متعهد", "مقاول"}
             else "متعهد"
         ),
         "department": (
@@ -366,7 +366,7 @@ def update_contractor(data: dict[str, Any], contractor: dict[str, Any], payload:
             contractor[field] = clean_str(payload.get(field)) or default
     if "contractorClass" in payload:
         value = clean_str(payload.get("contractorClass"))
-        contractor["contractorClass"] = value if value in {"متعهد", "مقاول"} else "متعهد"
+        contractor["contractorClass"] = value if value in {"شركة", "متعهد", "مقاول"} else "متعهد"
     if "department" in payload:
         department = clean_str(payload.get("department"))
         contractor["department"] = department or contractor_department_for_name(str(contractor.get("name") or ""))

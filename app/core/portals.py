@@ -21,8 +21,9 @@ PORTAL_LABELS: dict[str, str] = {
     "subcontractors": "بوابة المقاولين",
 }
 
-# تصنيف المتعهد/المقاول على سجل المتعهد (contractorClass) يحدد البوابة التابعة له.
-CONTRACTOR_CLASSES: tuple[str, ...] = ("متعهد", "مقاول")
+# تصنيف الجهة على سجل المتعهد (contractorClass): شركة أو متعهد أو مقاول.
+# الشركة تُدار كجهة مستقلة ولا ترتبط ببوابة المتعهدين/المقاولين.
+CONTRACTOR_CLASSES: tuple[str, ...] = ("شركة", "متعهد", "مقاول")
 CONTRACTOR_CLASS_PORTAL: dict[str, str] = {
     "متعهد": "contractors",
     "مقاول": "subcontractors",
@@ -43,8 +44,9 @@ def contractor_class(contractor: dict[str, Any] | None) -> str:
     return value if value in CONTRACTOR_CLASSES else "متعهد"
 
 
-def contractor_portal_key(contractor: dict[str, Any] | None) -> str:
-    return CONTRACTOR_CLASS_PORTAL[contractor_class(contractor)]
+def contractor_portal_key(contractor: dict[str, Any] | None) -> str | None:
+    """البوابة التابعة للجهة، أو None إذا لم تكن مرتبطة ببوابة (شركة)."""
+    return CONTRACTOR_CLASS_PORTAL.get(contractor_class(contractor))
 
 
 def closed_contractor_classes(data: dict[str, Any] | None) -> set[str]:
@@ -58,7 +60,11 @@ def apply_portal_scope(
     user: dict[str, Any],
 ) -> dict[str, Any]:
     """يخفي بيانات البوابات المغلقة من نسخة القراءة المقيّدة."""
+    # نسخة ضحلة دائماً: قد يصل كائن البيانات الحيّ نفسه (مستخدم غير مقيّد بإدارة)،
+    # ولا يجوز أبداً تعديل بيانات المخزن من مسار قراءة.
+    scoped = dict(scoped)
     state = portals_state(data)
+    original_residents = list(scoped.get("residents") or [])
     if not state.get("guests", True):
         scoped["guests"] = []
 
@@ -85,6 +91,27 @@ def apply_portal_scope(
                 ]
         scoped["residents"] = [
             row for row in scoped.get("residents", []) if str(row.get("contractorId") or "") not in hidden_ids
+        ]
+
+    # إخفاء السكنات المرتبطة بموظفين اختفت بياناتهم مع البوابة المغلقة:
+    # يُحذف السرير، ثم الغرفة والمبنى إذا لم يبقَ فيهما شيء.
+    visible_resident_ids = {str(row.get("id")) for row in scoped.get("residents", [])}
+    hidden_bed_ids = {
+        str(row.get("bedId"))
+        for row in original_residents
+        if str(row.get("id")) not in visible_resident_ids and row.get("bedId")
+    }
+    if hidden_bed_ids:
+        scoped["beds"] = [
+            bed for bed in scoped.get("beds", []) if str(bed.get("id")) not in hidden_bed_ids
+        ]
+        room_ids = {str(bed.get("roomId")) for bed in scoped.get("beds", [])}
+        scoped["rooms"] = [
+            room for room in scoped.get("rooms", []) if str(room.get("id")) in room_ids
+        ]
+        building_ids = {str(room.get("buildingId")) for room in scoped.get("rooms", [])}
+        scoped["buildings"] = [
+            building for building in scoped.get("buildings", []) if str(building.get("id")) in building_ids
         ]
 
     # إبقاء الطلبات المرتبطة بسكان ما زالوا ظاهرين فقط.

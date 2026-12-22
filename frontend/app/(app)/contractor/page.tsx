@@ -279,6 +279,14 @@ export default function ContractorPortalPage() {
     }
   }
 
+  /** يعرض أكواد العامل في عمود كود مراقب السكن، مع الإبقاء على كود مراقب الزوار إن اختلف. */
+  function housingCodeCell(worker: { visitorCode?: string; employeeCode?: string; housingCode?: string }): string {
+    const visitor = worker.visitorCode || worker.employeeCode || "";
+    const housing = worker.housingCode || "";
+    if (housing && visitor && housing !== visitor) return `${housing} / ${visitor}`;
+    return housing || visitor || "";
+  }
+
   const workerExportHeaders = ["العامل", "المسمى", "رقم البطاقة", "تاريخ الميلاد", "العمر", "مكان الميلاد", "كود مراقب الزوار", "كود مراقب السكن", "اسم السكن", "الغرفة", "السرير", "الحالة"];
   const registeredExportHeaders = ["الاسم", "المسمى", "رقم البطاقة", "كود مراقب الزوار", "كود مراقب السكن", "تاريخ الميلاد", "العمر", "مكان الميلاد", "الحالة", "البوابة", "السكن"];
 
@@ -291,8 +299,8 @@ export default function ContractorPortalPage() {
       worker.birthDate ? formatDate(worker.birthDate) : "",
       worker.age ?? ageFrom(worker.birthDate) ?? "",
       worker.birthPlace || "",
-      worker.visitorCode || worker.employeeCode || "",
-      worker.housingCode || "",
+      "",
+      housingCodeCell(worker),
       worker.housing?.buildingName || "",
       worker.housing?.roomName || "",
       worker.housing?.bedLabel || "",
@@ -312,8 +320,8 @@ export default function ContractorPortalPage() {
       worker.fullName || "",
       worker.jobTitle || "",
       worker.cardNumber || "",
-      worker.visitorCode || worker.employeeCode || "",
-      worker.housingCode || "",
+      "",
+      housingCodeCell(worker),
       worker.birthDate ? formatDate(worker.birthDate) : "",
       worker.age ?? ageFrom(worker.birthDate) ?? "",
       worker.birthPlace || "",
@@ -437,8 +445,8 @@ export default function ContractorPortalPage() {
                         <td>{worker.housing?.roomName || "—"}</td>
                         <td>{worker.housing?.bedLabel || "—"}</td>
                         <td><Badge tone={statusTone(worker.attendanceStatus || worker.baseStatus)}>{worker.attendanceStatus || worker.baseStatus || "—"}</Badge></td>
-                        <td>{worker.visitorCode || worker.employeeCode || "—"}</td>
-                        <td>{worker.housingCode || "—"}</td>
+                        <td>—</td>
+                        <td>{housingCodeCell(worker) || "—"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -488,8 +496,8 @@ export default function ContractorPortalPage() {
                         <td><strong>{worker.fullName}</strong></td>
                         <td>{worker.jobTitle || "—"}</td>
                         <td>{worker.cardNumber || "—"}</td>
-                        <td>{worker.visitorCode || worker.employeeCode || "—"}</td>
-                        <td>{worker.housingCode || "—"}</td>
+                        <td>—</td>
+                        <td>{housingCodeCell(worker) || "—"}</td>
                         <td>{worker.birthDate ? formatDate(worker.birthDate) : "—"}</td>
                         <td>{worker.age ?? ageFrom(worker.birthDate) ?? "—"}</td>
                         <td>{worker.birthPlace || "—"}</td>
