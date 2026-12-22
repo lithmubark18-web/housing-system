@@ -390,6 +390,13 @@ export default function ResidentsPage() {
         next.bedId = "";
       }
       if (key === "roomId") next.bedId = "";
+      if (key === "contractorId") {
+        const contractor = (data?.contractors || []).find((item) => item.id === value);
+        if (contractor) {
+          next.company = contractor.name;
+          next.department = contractor.department || next.department;
+        }
+      }
       return next;
     });
   }
@@ -407,6 +414,8 @@ export default function ResidentsPage() {
         if (value === "") continue;
         payload[key] = key === "dutyWorkDays" || key === "dutyRestDays" ? Number(value) || 0 : value;
       }
+      // تُرسل دائماً حتى يمكن فصل الجهة عن العامل أو تغييرها.
+      payload.contractorId = draft.contractorId || null;
       if (editing) await updateResident(editing.id, payload);
       else await createResident(payload);
       setFormOpen(false);
@@ -848,12 +857,15 @@ export default function ResidentsPage() {
           <Field label="مكان الميلاد">
             <TextInput value={draft.birthPlace} onChange={(event) => setField("birthPlace", event.target.value)} />
           </Field>
-          <Field label="المتعهد">
+          <Field label="الجهة المرتبطة (شركة / متعهد / مقاول)" hint="تغييرها يحدّث الشركة والإدارة تلقائياً">
             <Select
               value={draft.contractorId}
               onChange={(event) => setField("contractorId", event.target.value)}
-              placeholder="بدون متعهد"
-              options={(data.contractors || []).map((contractor) => ({ value: contractor.id, label: contractor.name }))}
+              placeholder="بدون جهة"
+              options={(data.contractors || []).map((contractor) => ({
+                value: contractor.id,
+                label: contractor.contractorClass ? `${contractor.name} (${contractor.contractorClass})` : contractor.name,
+              }))}
             />
           </Field>
           <Field label="أيام العمل في الدورة">

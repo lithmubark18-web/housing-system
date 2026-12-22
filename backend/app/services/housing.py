@@ -429,6 +429,10 @@ def create_resident(data: dict[str, Any], payload: dict[str, Any], actor: dict[s
     resident["dutyWorkDays"] = int_value(payload.get("dutyWorkDays"))
     resident["dutyRestDays"] = int_value(payload.get("dutyRestDays"))
     resident["contractorId"] = payload.get("contractorId") or None
+    contractor = contractor_by_id(data, resident["contractorId"]) if resident["contractorId"] else None
+    if contractor:
+        resident["company"] = clean_str(contractor.get("name")) or resident["company"]
+        resident["department"] = clean_str(contractor.get("department")) or resident["department"]
     resident["gender"] = clean_str(payload.get("gender"))
     resident["transportType"] = clean_str(payload.get("transportType"))
     resident["departureTime"] = clean_str(payload.get("departureTime"))
@@ -471,6 +475,12 @@ def update_resident(data: dict[str, Any], resident: dict[str, Any], payload: dic
                 resident[field] = merged.get(field) or None
             else:
                 resident[field] = merged.get(field)
+    # الجهة المرتبطة هي مصدر الحقيقة: تغييرها يحدّث الشركة والإدارة المعروضتين.
+    if "contractorId" in payload:
+        contractor = contractor_by_id(data, resident.get("contractorId"))
+        if contractor:
+            resident["company"] = clean_str(contractor.get("name"))
+            resident["department"] = clean_str(contractor.get("department")) or clean_str(resident.get("department"))
     if "bedId" in payload:
         bed_id = payload.get("bedId")
         if not bed_id:
