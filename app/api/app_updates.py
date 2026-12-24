@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import tempfile
 import zipfile
 from pathlib import Path
@@ -72,22 +73,75 @@ def _bundle_version() -> str:
     return f"{base}.{fingerprint}"
 
 
+def _normalize_pem(raw: str) -> str:
+    """يوحّد صيغة PEM الملصوقة في متغيرات البيئة (أسطر هاربة، مسافات، اقتباسات، Base64)."""
+    text = raw.strip().lstrip("\ufeff")
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
+    text = (
+        text.replace("\\r\\n", "\n")
+        .replace("\\n", "\n")
+        .replace("\\r", "\n")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
+    blocks = re.findall(
+        r"-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \1-----", text, flags=re.S
+    )
+    if not blocks:
+        # ربما القيمة Base64 لنص PEM كامل دون أسطر.
+        compact = re.sub(r"\s+", "", text)
+        if not compact:
+            return ""
+        try:
+            decoded = base64.b64decode(compact + "=" * (-len(compact) % 4)).decode("utf-8")
+        except Exception:
+            return text
+        return _normalize_pem(decoded)
+    out: list[str] = []
+    for label, body in blocks:
+        clean = re.sub(r"\s+", "", body)
+        lines = [clean[i : i + 64] for i in range(0, len(clean), 64)]
+        out.append(f"-----BEGIN {label}-----\n" + "\n".join(lines) + f"\n-----END {label}-----")
+    return "\n".join(out)
+
+
+def _load_private_key(pem: str) -> rsa.RSAPrivateKey | None:
+    for candidate in (pem, _normalize_pem(pem)):
+        if not candidate:
+            continue
+        try:
+            key = serialization.load_pem_private_key(candidate.encode("utf-8"), password=None)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(key, rsa.RSAPrivateKey):
+            return key
+    return None
+
+
 def _private_key() -> rsa.RSAPrivateKey | None:
     """مفتاح التوقيع الخاص: من متغير البيئة أولاً ثم من ملف على الخادم."""
     pem = (settings.ota_private_key or "").strip()
-    if not pem:
-        path = Path(settings.ota_private_key_file)
-        if not path.is_absolute():
-            path = BACKEND_DIR / path
-        if path.is_file():
-            pem = path.read_text(encoding="utf-8")
-    if not pem:
-        return None
-    try:
-        key = serialization.load_pem_private_key(pem.encode("utf-8"), password=None)
-        return key if isinstance(key, rsa.RSAPrivateKey) else None
-    except (ValueError, TypeError):
-        return None
+    key = _load_private_key(pem) if pem else None
+    if key is not None:
+        return key
+    path = Path(settings.ota_private_key_file)
+    if not path.is_absolute():
+        path = BACKEND_DIR / path
+    if path.is_file():
+        return _load_private_key(path.read_text(encoding="utf-8"))
+    return None
+
+
+def _unavailable_reason() -> str:
+    """سبب رمز 404 برسالة واضحة دون كشف أي قيمة سرية."""
+    if _private_key() is None:
+        return "مفتاح التوقيع الخاص غير مهيأ"
+    if not DIST_DIR.is_dir():
+        return "الواجهة المبنية غير موجودة"
+    if not _dist_fingerprint() or not _bundle_version():
+        return "ملف إصدار الواجهة مفقود"
+    return "خطأ غير متوقع في بناء الحزمة"
 
 
 def _rsa_private_encrypt(key: rsa.RSAPrivateKey, payload: bytes) -> bytes:
@@ -164,7 +218,10 @@ def update_manifest():
     """
     bundle = _build_bundle()
     if not bundle:
-        raise HTTPException(status_code=404, detail="لا توجد حزمة تحديث موقّعة متاحة")
+        raise HTTPException(
+            status_code=404,
+            detail=f"لا توجد حزمة تحديث موقّعة متاحة ({_unavailable_reason()})",
+        )
     manifest, _ = bundle
     return manifest
 
@@ -174,7 +231,10 @@ def update_bundle():
     """حزمة الواجهة مشفّرة وموقّعة — يحمّلها تطبيق الجوال ويتحقق منها ويطبّقها عند الإقلاع التالي."""
     bundle = _build_bundle()
     if not bundle:
-        raise HTTPException(status_code=404, detail="لا توجد حزمة تحديث موقّعة متاحة")
+        raise HTTPException(
+            status_code=404,
+            detail=f"لا توجد حزمة تحديث موقّعة متاحة ({_unavailable_reason()})",
+        )
     manifest, target = bundle
     return FileResponse(
         target,

@@ -67,6 +67,35 @@ def test_ota_bundle_is_encrypted_and_signed(tmp_path, monkeypatch):
         assert "index.html" in archive.namelist()
 
 
+def test_ota_private_key_accepts_mangled_env_formats(monkeypatch):
+    """المفتاح الخاص يُقرأ حتى لو أفسد لصق متغير البيئة أسطر PEM."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    variants = [
+        pem.replace("\n", "\\n"),  # أسطر هاربة حرفياً
+        pem.replace("\n", " "),  # كل شيء في سطر واحد
+        '"' + pem + '"',  # محاطة باقتباسات
+        base64.b64encode(pem.encode()).decode(),  # PEM كامل بترميز Base64
+    ]
+    monkeypatch.setattr(settings, "ota_private_key_file", "")  # لا ملف احتياطي
+    for variant in variants:
+        monkeypatch.setattr(settings, "ota_private_key", variant)
+        loaded = app_updates._private_key()
+        assert loaded is not None
+        assert loaded.private_numbers() == key.private_numbers()
+
+
+def test_ota_404_reason_reports_missing_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "ota_private_key", "")
+    monkeypatch.setattr(settings, "ota_private_key_file", str(tmp_path / "missing.pem"))
+    app_updates._manifest_cache.clear()
+    assert app_updates._unavailable_reason() == "مفتاح التوقيع الخاص غير مهيأ"
+
+
 def test_ota_bundle_disabled_without_private_key(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "ota_private_key", "")
     monkeypatch.setattr(settings, "ota_private_key_file", str(tmp_path / "missing.pem"))
