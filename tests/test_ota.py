@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import zipfile
+from pathlib import Path
 
 from cryptography.hazmat.primitives import padding as sym_padding
 from cryptography.hazmat.primitives import serialization
@@ -71,3 +72,12 @@ def test_ota_bundle_disabled_without_private_key(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "ota_private_key_file", str(tmp_path / "missing.pem"))
     app_updates._manifest_cache.clear()
     assert app_updates._build_bundle() is None
+
+
+def test_ota_paths_resolve_inside_repo():
+    """حزم الواجهة تُقرأ من frontend/dist داخل المستودع مهما كانت بنية app أو backend/app."""
+    repo_root = Path(app_updates.__file__).resolve().parents[2]
+    assert (repo_root / "app").is_dir()
+    assert (repo_root / "frontend").is_dir()
+    assert app_updates.DIST_DIR == repo_root / "frontend" / "dist"
+    assert app_updates.BACKEND_DIR == repo_root

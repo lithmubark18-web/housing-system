@@ -22,9 +22,19 @@ from app.core.config import settings
 router = APIRouter(prefix="/api/app", tags=["app-updates"])
 
 # الواجهة المبنية (Next.js static export) ضمن المستودع — تُحدَّث تلقائياً مع كل نشر.
-# app/api/app_updates.py -> app/api (0), app (1), backend (2), جذر المستودع (3).
-DIST_DIR = Path(__file__).resolve().parents[3] / "frontend" / "dist"
-BACKEND_DIR = Path(__file__).resolve().parents[2]
+# نكتشف جذر المستودع من موقع هذا الملف ليعمل في البنية الإنتاجية (app/ في الجذر)
+# والبنية المحلية (backend/app/) على حد سواء.
+def _repo_root() -> Path:
+    here = Path(__file__).resolve()
+    for base in here.parents:
+        if (base / "frontend").is_dir() and ((base / "app").is_dir() or (base / "backend").is_dir()):
+            return base
+    return here.parents[2]
+
+
+REPO_ROOT = _repo_root()
+DIST_DIR = REPO_ROOT / "frontend" / "dist"
+BACKEND_DIR = REPO_ROOT / "backend" if (REPO_ROOT / "backend").is_dir() else REPO_ROOT
 
 # ذاكرة بيان الحزمة الموقّعة، مفتاحها بصمة محتوى الواجهة.
 _manifest_cache: dict[str, dict[str, Any]] = {}
