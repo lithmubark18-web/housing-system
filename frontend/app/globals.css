@@ -702,8 +702,26 @@ a.workflow-step:hover{border-color:#bcd4f7;background:#f5f9ff}
   .bottom-nav .nav-item.active{background:var(--primary-soft);color:var(--primary)}
   .main-content{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
   .app-footer{display:none}
+  /* الهيدر في الجوال: صف علوي لكل الأيقونات وصف ثانٍ كامل لحقل البحث */
+  .topbar{flex-wrap:wrap;gap:6px 8px;row-gap:8px;padding:7px 8px}
+  .topbar .menu-btn{order:0;width:34px;height:34px}
+  .topbar .topbar-clock{order:1;padding:4px 6px}
+  .topbar-actions{order:2;gap:4px;min-width:0;flex-wrap:nowrap;justify-content:flex-end}
+  .topbar-search{order:3;flex:1 0 100%;max-width:none;width:100%;height:38px;padding:0 10px}
+  .topbar-search .search-results{max-height:min(430px,60vh)}
+  .topbar-icon{width:34px;height:34px}
+  .sync-btn{padding:6px 7px;min-height:34px}
+  .net-chip{padding:5px 6px;min-height:30px}
+  .topbar-user{padding:0;gap:3px}
+  .topbar-user .avatar{width:30px;height:30px;font-size:11px}
+  .topbar-user .icon-plain{width:28px;height:28px}
   .topbar-actions .net-chip span{display:none}
   .sync-btn span{display:none}
+}
+@media(max-width:420px){
+  .topbar .net-chip,.topbar .topbar-clock{display:none}
+  .topbar{gap:4px}
+  .topbar-actions{gap:3px}
 }
 @media(min-width:761px){.bottom-nav{display:none}}
 
