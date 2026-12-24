@@ -595,7 +595,7 @@ export default function SettingsPage() {
               <li>
                 <ShieldCheck size={16} />
                 <span>الإصدار</span>
-                <Badge tone="muted">v{data.meta?.version || "2.2.3"}</Badge>
+                <Badge tone="muted">v{data.meta?.version || "2.2.4"}</Badge>
               </li>
               <li>
                 <RefreshCw size={16} />

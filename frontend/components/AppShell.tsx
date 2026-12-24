@@ -196,7 +196,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const lastSyncLabel = syncedAt
     ? `آخر مزامنة ${new Date(syncedAt).toLocaleTimeString("ar-EG-u-nu-latn", { hour: "2-digit", minute: "2-digit" })}`
     : "لم تتم مزامنة بعد";
-  const appVersion = data?.meta?.version || "2.2.3";
+  const appVersion = data?.meta?.version || "2.2.4";
   const onlineNow = online && !offline;
 
   useEffect(() => {

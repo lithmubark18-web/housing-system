@@ -37,9 +37,9 @@ for (const [rel, size] of walk(root).sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
   digest.update(String(size));
 }
 const fingerprint = digest.digest("hex").slice(0, 8);
-const version = `${pkg.version || "2.2.3"}.${fingerprint}`;
+const version = `${pkg.version || "2.2.4"}.${fingerprint}`;
 writeFileSync(
   join(root, "app-version.json"),
-  JSON.stringify({ version, appVersion: pkg.version || "2.2.3", fingerprint, builtAt: new Date().toISOString() }, null, 2),
+  JSON.stringify({ version, appVersion: pkg.version || "2.2.4", fingerprint, builtAt: new Date().toISOString() }, null, 2),
 );
 console.log(`serve-export: bundle version ${version}`);
