@@ -139,6 +139,7 @@ export default function SettingsPage() {
   const [smsText, setSmsText] = useState("رسالة تجريبية من نظام إدارة السكن");
   const [smsStatus, setSmsStatus] = useState("");
   const [smsQueued, setSmsQueued] = useState(0);
+  const [bundleVersion, setBundleVersion] = useState("");
 
   const canManage = can(user, "admin.settings");
   const readOnly = offline || !canManage;
@@ -150,6 +151,19 @@ export default function SettingsPage() {
 
   useEffect(() => {
     setServerUrl(getConfig().server_url || "");
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/app-version.json", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((info: { version?: string } | null) => {
+        if (alive && info?.version) setBundleVersion(String(info.version));
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -594,8 +608,13 @@ export default function SettingsPage() {
               </li>
               <li>
                 <ShieldCheck size={16} />
-                <span>الإصدار</span>
-                <Badge tone="muted">v{data.meta?.version || "2.2.4"}</Badge>
+                <span>إصدار الخادم</span>
+                <Badge tone="muted">v{data.meta?.version || "2.2.5"}</Badge>
+              </li>
+              <li>
+                <Smartphone size={16} />
+                <span>نسخة الحزمة المثبتة</span>
+                <Badge tone="muted">{bundleVersion || "—"}</Badge>
               </li>
               <li>
                 <RefreshCw size={16} />

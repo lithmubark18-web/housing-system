@@ -299,7 +299,7 @@ export default function LoginPage() {
           {online ? <Wifi size={14} /> : <WifiOff size={14} />}
           <span>{online ? "الخادم متاح" : "وضع دون إنترنت"}</span>
           <span className="dot-sep">·</span>
-          <span>الإصدار 2.2.4</span>
+          <span>الإصدار 2.2.5</span>
         </div>
       </section>
 
