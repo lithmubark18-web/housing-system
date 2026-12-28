@@ -736,3 +736,5 @@ a.workflow-step:hover{border-color:#bcd4f7;background:#f5f9ff}
 .settings-tabs button:hover{background:var(--primary-soft);color:var(--primary)}
 .settings-tabs button.active{background:var(--primary);color:#fff;box-shadow:0 4px 12px rgba(4,25,60,.18)}
 @media(max-width:640px){.settings-tabs button{padding:8px 10px;font-size:11.5px}}
+
+.row-highlight{background:var(--primary-soft)!important;box-shadow:inset 3px 0 0 var(--primary)}

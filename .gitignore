@@ -8,3 +8,22 @@ data.json
 data.json.tmp
 test_data.json
 ota-private-key.pem
+
+# Backups
+*.bak
+.backups/
+backend/data*.json*
+backend/debug_data*.json
+backend/restore_from_data_json.py
+backend/seed.json
+frontend/AGENTS.md
+frontend/CLAUDE.md
+
+# Logs
+*.log
+*.err.log
+uvicorn*.log
+uvicorn*.err.log
+
+# APKs
+*.apk
