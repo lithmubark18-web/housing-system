@@ -56,7 +56,18 @@ const EMPTY_REQUEST = {
   workerBirthDate: "",
   workerBirthPlace: "",
   reason: "",
+  workerHousing: "مسكن",
 };
+
+const WORKER_HOUSING_OPTIONS = [
+  { value: "مسكن", label: "مسكن" },
+  { value: "غير مسكن", label: "غير مسكن" },
+];
+
+function isNonHousedRequest(request: ContractorRequest | null | undefined): boolean {
+  if (!request || request.requestType !== "new_worker") return false;
+  return Boolean(request.isNonHoused) || request.workerHousing === "غير مسكن" || request.housingLabel === "غير مسكن";
+}
 
 export default function ContractorPortalPage() {
   const { data, user, offline, reload } = useApp();
@@ -150,7 +161,7 @@ export default function ContractorPortalPage() {
   }, [workers]);
 
   const registeredStatusOptions = useMemo(() => {
-    const labels: Record<string, string> = { assigned: "مسكّن", removed: "مستبعد" };
+    const labels: Record<string, string> = { assigned: "مسكّن", removed: "مستبعد", registered: "مسجّل" };
     const values = new Set<string>();
     registered.forEach((worker) => { if (worker.status) values.add(worker.status); });
     return Array.from(values).map((value) => ({ value, label: labels[value] || value }));
@@ -186,6 +197,7 @@ export default function ContractorPortalPage() {
         workerBirthDate: draft.workerBirthDate || undefined,
         workerBirthPlace: draft.workerBirthPlace.trim() || undefined,
         reason: draft.reason.trim() || undefined,
+        ...(draft.requestType === "new_worker" ? { workerHousing: draft.workerHousing || "مسكن" } : {}),
       });
       setRequestOpen(false);
       setDraft({ ...EMPTY_REQUEST });
@@ -213,6 +225,12 @@ export default function ContractorPortalPage() {
       workerBirthDate: request.workerBirthDate ? String(request.workerBirthDate).slice(0, 10) : "",
       workerBirthPlace: request.workerBirthPlace || "",
       reason: request.reason || "",
+      workerHousing:
+        request.requestType === "new_worker"
+          ? isNonHousedRequest(request)
+            ? "غير مسكن"
+            : "مسكن"
+          : "مسكن",
     });
     setEditError("");
   }
@@ -248,6 +266,9 @@ export default function ContractorPortalPage() {
         workerBirthDate: editDraft.workerBirthDate || undefined,
         workerBirthPlace: editDraft.workerBirthPlace.trim() || undefined,
         reason: editDraft.reason.trim() || undefined,
+        ...(editTarget.requestType === "new_worker"
+          ? { workerHousing: editDraft.workerHousing || "مسكن" }
+          : {}),
       });
       setEditTarget(null);
       await reload();
@@ -325,7 +346,7 @@ export default function ContractorPortalPage() {
       worker.birthDate ? formatDate(worker.birthDate) : "",
       worker.age ?? ageFrom(worker.birthDate) ?? "",
       worker.birthPlace || "",
-      worker.status === "assigned" ? "مسكّن" : worker.status === "removed" ? "مستبعد" : worker.status || "",
+      worker.status === "assigned" ? "مسكّن" : worker.status === "removed" ? "مستبعد" : worker.status === "registered" ? "مسجّل" : worker.status || "",
       worker.gateStatus === "approved" ? "معتمد" : worker.gateStatus || "",
       worker.location || "غير مسكن",
     ]);
@@ -503,7 +524,7 @@ export default function ContractorPortalPage() {
                         <td>{worker.birthPlace || "—"}</td>
                         <td>
                           <Badge tone={statusTone(worker.status)}>
-                            {worker.status === "assigned" ? "مسكّن" : worker.status === "removed" ? "مستبعد" : worker.status || "—"}
+                            {worker.status === "assigned" ? "مسكّن" : worker.status === "removed" ? "مستبعد" : worker.status === "registered" ? "مسجّل" : worker.status || "—"}
                           </Badge>
                           {worker.onRemovalCall && <small className="block-note warn-note">استدعاء قيد الإجراء</small>}
                         </td>
@@ -552,9 +573,18 @@ export default function ContractorPortalPage() {
                         <small className="block-note">{request.workerCardNumber || request.jobTitle || "—"}</small>
                         {tab === "rejected" && request.reviewNotes && <small className="block-note">سبب الرفض: {request.reviewNotes}</small>}
                       </td>
-                      <td><Badge tone={request.requestType === "new_worker" ? "info" : "warn"}>{request.typeLabel || (request.requestType === "new_worker" ? "إضافة عامل" : "استبعاد عامل")}</Badge></td>
+                      <td>
+                        <Badge tone={request.requestType === "new_worker" ? "info" : "warn"}>{request.typeLabel || (request.requestType === "new_worker" ? "إضافة عامل" : "استبعاد عامل")}</Badge>
+                        {isNonHousedRequest(request) && <small className="block-note">غير مسكن</small>}
+                      </td>
                       <td><Badge tone={statusTone(request.stage)} dot>{request.stageLabel || stageLabel(request.stage)}</Badge></td>
-                      <td>{request.bedLabel ? `${request.bedLabel}${request.roomName ? ` · ${request.roomName}` : ""}` : "—"}</td>
+                      <td>
+                        {isNonHousedRequest(request)
+                          ? <Badge tone="muted">غير مسكن</Badge>
+                          : request.bedLabel
+                            ? `${request.bedLabel}${request.roomName ? ` · ${request.roomName}` : ""}`
+                            : "—"}
+                      </td>
                       <td>{timeAgo(request.createdAt)}</td>
                       <td>
                         <div className="row-actions">
@@ -602,13 +632,32 @@ export default function ContractorPortalPage() {
           <Field label="نوع الطلب" required>
             <Select
               value={draft.requestType}
-              onChange={(event) => setDraft({ ...draft, requestType: event.target.value, workerName: "", workerCardNumber: "", workerBirthDate: "", workerBirthPlace: "" })}
+              onChange={(event) =>
+                setDraft({
+                  ...draft,
+                  requestType: event.target.value,
+                  workerName: "",
+                  workerCardNumber: "",
+                  workerBirthDate: "",
+                  workerBirthPlace: "",
+                  workerHousing: "مسكن",
+                })
+              }
               options={[
                 { value: "new_worker", label: "إضافة عامل" },
                 { value: "remove_worker", label: "استبعاد عامل" },
               ]}
             />
           </Field>
+          {draft.requestType === "new_worker" && (
+            <Field label="خيار السكن" required hint="«غير مسكن» لا يستهلك شاغراً تعاقدياً ولا يحتاج اعتماد السكن">
+              <Select
+                value={draft.workerHousing}
+                onChange={(event) => setDraft({ ...draft, workerHousing: event.target.value })}
+                options={WORKER_HOUSING_OPTIONS}
+              />
+            </Field>
+          )}
           {draft.requestType === "remove_worker" && (
             <Field label="اختر العامل">
               <Select
@@ -647,8 +696,15 @@ export default function ContractorPortalPage() {
             <TextArea rows={3} value={draft.reason} onChange={(event) => setDraft({ ...draft, reason: event.target.value })} />
           </Field>
         </div>
-        {(stats?.freeQuota || 0) <= 0 && draft.requestType === "new_worker" && (
-          <Alert tone="warning">لا يوجد شاغر تعاقدي متبقٍ — لن يُقبل طلب إضافة عامل جديد حتى تتوفر سعة.</Alert>
+        {draft.requestType === "new_worker" && draft.workerHousing === "غير مسكن" && (
+          <Alert tone="info">
+            العامل غير المسكن لا يستهلك الشاغر التعاقدي — يُعتمد الطلب من الإدارة ثم الأمن ثم الزوار مباشرة دون مرحلة السكن.
+          </Alert>
+        )}
+        {draft.requestType === "new_worker" && draft.workerHousing !== "غير مسكن" && (stats?.freeQuota || 0) <= 0 && (
+          <Alert tone="warning">
+            لا يوجد شاغر تعاقدي متبقٍ — لن يُقبل طلب إضافة عامل مسكن جديد حتى تتوفر سعة. يمكنك اختيار «غير مسكن» لإرسال الطلب دون شاغر.
+          </Alert>
         )}
         {formError && <Alert tone="danger">{formError}</Alert>}
       </Modal>
@@ -676,6 +732,15 @@ export default function ContractorPortalPage() {
           <Field label="المسمى الوظيفي">
             <TextInput value={editDraft.jobTitle} onChange={(event) => setEditDraft({ ...editDraft, jobTitle: event.target.value })} />
           </Field>
+          {editTarget?.requestType === "new_worker" && (
+            <Field label="خيار السكن" required hint="«غير مسكن» لا يستهلك شاغراً تعاقدياً ولا يحتاج اعتماد السكن">
+              <Select
+                value={editDraft.workerHousing}
+                onChange={(event) => setEditDraft({ ...editDraft, workerHousing: event.target.value })}
+                options={WORKER_HOUSING_OPTIONS}
+              />
+            </Field>
+          )}
           <Field label="رقم البطاقة" required={editTarget?.requestType === "new_worker"}>
             <TextInput value={editDraft.workerCardNumber} onChange={(event) => setEditDraft({ ...editDraft, workerCardNumber: event.target.value })} />
           </Field>
@@ -693,6 +758,9 @@ export default function ContractorPortalPage() {
             <TextArea rows={3} value={editDraft.reason} onChange={(event) => setEditDraft({ ...editDraft, reason: event.target.value })} />
           </Field>
         </div>
+        {editTarget?.requestType === "new_worker" && editDraft.workerHousing === "غير مسكن" && (
+          <Alert tone="info">العامل غير المسكن يُعتمد من الإدارة ثم الأمن ثم الزوار مباشرة دون مرحلة السكن.</Alert>
+        )}
         <Alert tone="info">يمكن تعديل بيانات الطلب إلى أن يعتمده مدير الإدارة — بعد الاعتماد لا يُسمح بالتعديل.</Alert>
         {editError && <Alert tone="danger">{editError}</Alert>}
       </Modal>
@@ -731,16 +799,28 @@ export default function ContractorPortalPage() {
           </>
         }
       >
-        {detail && (
+        {detail && (() => {
+          const nonHoused = isNonHousedRequest(detail);
+          return (
           <div className="stack-lg">
             <InfoGrid
               items={[
                 { label: "رقم الطلب", value: detail.id },
                 { label: "النوع", value: detail.typeLabel || (detail.requestType === "new_worker" ? "إضافة عامل" : "استبعاد عامل") },
                 { label: "المرحلة", value: <Badge tone={statusTone(detail.stage)}>{detail.stageLabel || stageLabel(detail.stage)}</Badge> },
+                ...(detail.requestType === "new_worker"
+                  ? [{ label: "نوع السكن", value: nonHoused ? <Badge tone="muted">غير مسكن</Badge> : "مسكن" }]
+                  : []),
                 { label: "رقم البطاقة", value: detail.workerCardNumber || "—" },
                 { label: "كود مراقب الزوار", value: detail.employeeCode ? detail.employeeCode : "يُدخله مراقب الزوار عند الاعتماد" },
-                { label: "كود مراقب السكن", value: detail.housingCode ? detail.housingCode : "يُدخله مراقب السكن عند الاعتماد" },
+                {
+                  label: "كود مراقب السكن",
+                  value: nonHoused
+                    ? "غير مطلوب (عامل غير مسكن)"
+                    : detail.housingCode
+                      ? detail.housingCode
+                      : "يُدخله مراقب السكن عند الاعتماد",
+                },
                 {
                   label: "حالة الأكواد",
                   value:
@@ -752,7 +832,14 @@ export default function ContractorPortalPage() {
                 },
                 { label: "تاريخ الميلاد", value: detail.workerBirthDate ? formatDate(detail.workerBirthDate) : "—" },
                 { label: "مكان الميلاد", value: detail.workerBirthPlace || "—" },
-                { label: "السكن المحدد", value: detail.bedLabel ? `${detail.bedLabel}${detail.roomName ? ` · ${detail.roomName}` : ""}` : "يظهر بعد اكتمال الاعتمادات" },
+                {
+                  label: "السكن المحدد",
+                  value: nonHoused
+                    ? "غير مسكن"
+                    : detail.bedLabel
+                      ? `${detail.bedLabel}${detail.roomName ? ` · ${detail.roomName}` : ""}`
+                      : "يظهر بعد اكتمال الاعتمادات",
+                },
                 { label: "تاريخ الإنشاء", value: formatDateTime(detail.createdAt) },
                 { label: "آخر مراجعة", value: detail.reviewedAt ? formatDateTime(detail.reviewedAt) : "—" },
               ]}
@@ -775,7 +862,7 @@ export default function ContractorPortalPage() {
               <h3 className="sub-title">مسار الطلب</h3>
               <div className="stage-stepper">
                 {(() => {
-                  const order = detail.requestType === "new_worker"
+                  const order = detail.requestType === "new_worker" && !nonHoused
                     ? ["department", "security", "visitor", "housing", "done"]
                     : ["department", "security", "visitor", "done"];
                   const currentIndex = detail.stage === "rejected" ? -1 : order.indexOf(detail.stage);
@@ -809,7 +896,8 @@ export default function ContractorPortalPage() {
               </ul>
             ) : null}
           </div>
-        )}
+          );
+        })()}
       </Modal>
     </>
   );

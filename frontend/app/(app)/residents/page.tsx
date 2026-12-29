@@ -72,6 +72,7 @@ const EMPTY_FORM: Record<string, string> = {
   company: "",
   department: "",
   shift: "",
+  shiftTable: "",
   rotation: "",
   serviceType: "سكن",
   phone: "",
@@ -79,6 +80,7 @@ const EMPTY_FORM: Record<string, string> = {
   gender: "",
   birthDate: "",
   birthPlace: "",
+  originalHousing: "",
   transportType: "",
   departureTime: "",
   notes: "",
@@ -154,6 +156,8 @@ const HEADER_MAP: Record<string, string> = {
   "تاريخ الميلاد": "birthDate",
   birthplace: "birthPlace",
   "مكان الميلاد": "birthPlace",
+  originalhousing: "originalHousing",
+  "السكن الأصلي": "originalHousing",
   buildingid: "buildingId",
   roomid: "roomId",
   bedid: "bedId",
@@ -276,7 +280,7 @@ export default function ResidentsPage() {
         }
       }
       if (!needle) return true;
-      return [resident.name, resident.employeeCode, resident.cardNumber, resident.phone, resident.company, resident.department, resident.jobTitle, resident.buildingName, resident.roomName, resident.bedLabel]
+      return [resident.name, resident.employeeCode, resident.cardNumber, resident.phone, resident.company, resident.department, resident.jobTitle, resident.originalHousing, resident.birthPlace, resident.buildingName, resident.roomName, resident.bedLabel]
         .filter(Boolean)
         .join(" ")
         .toLowerCase()
@@ -701,6 +705,7 @@ export default function ResidentsPage() {
                 <th>كود مراقب السكن</th>
                 <th>الشركة / الإدارة</th>
                 <th>الموقع</th>
+                <th>السكن الأصلي</th>
                 <th>الحالة</th>
                 <th>الدوام</th>
                 <th>إجراءات</th>
@@ -737,13 +742,18 @@ export default function ResidentsPage() {
                     </div>
                   </td>
                   <td>
-                    <div className="stack-cell">
-                      <span>{resident.buildingName || "بدون مبنى"}</span>
-                      <small>
-                        {resident.roomName || "—"}{resident.bedLabel ? ` · سرير ${resident.bedLabel}` : ""}
-                      </small>
-                    </div>
+                    {resident.bedId ? (
+                      <div className="stack-cell">
+                        <span>{resident.buildingName || "—"}</span>
+                        <small>
+                          {resident.roomName || "—"}{resident.bedLabel ? ` · سرير ${resident.bedLabel}` : ""}
+                        </small>
+                      </div>
+                    ) : (
+                      <Badge tone="muted">غير مسكن</Badge>
+                    )}
                   </td>
+                  <td>{resident.originalHousing || "—"}</td>
                   <td>
                     <Badge tone={statusTone(resident.attendanceStatus || resident.baseStatus)}>
                       {resident.attendanceStatus || resident.baseStatus || "غير محدد"}
@@ -752,7 +762,13 @@ export default function ResidentsPage() {
                   <td>
                     <div className="stack-cell">
                       <span>{resident.shift || "—"}</span>
-                      <small>{resident.dutyStatus || ""}</small>
+                      {resident.dutyStatus ? (
+                        <Badge tone={resident.dutyStatus === "مداوم" ? "good" : resident.dutyStatus === "إجازة" ? "warn" : "muted"}>
+                          {resident.dutyStatus}
+                        </Badge>
+                      ) : (
+                        <small>—</small>
+                      )}
                     </div>
                   </td>
                   <td>
@@ -837,8 +853,14 @@ export default function ResidentsPage() {
           <Field label="نوع الدوام">
             <TextInput value={draft.shift} onChange={(event) => setField("shift", event.target.value)} placeholder="مثال: 6 أسابيع عمل / 3 راحة" />
           </Field>
+          <Field label="نظام الدوام (الجدول)">
+            <TextInput value={draft.shiftTable || ""} onChange={(event) => setField("shiftTable", event.target.value)} placeholder="مثال: YCSR-C-YCSR-C" />
+          </Field>
           <Field label="نوع النقل">
             <TextInput value={draft.transportType} onChange={(event) => setField("transportType", event.target.value)} />
+          </Field>
+          <Field label="وقت الانصراف">
+            <TextInput value={draft.departureTime || ""} onChange={(event) => setField("departureTime", event.target.value)} placeholder="مثال: 16:00" />
           </Field>
           <Field label="الجنس">
             <Select
@@ -856,6 +878,9 @@ export default function ResidentsPage() {
           </Field>
           <Field label="مكان الميلاد">
             <TextInput value={draft.birthPlace} onChange={(event) => setField("birthPlace", event.target.value)} />
+          </Field>
+          <Field label="السكن الأصلي" hint="مثال: الحديدة، الزحيفي، الولي، تعز">
+            <TextInput value={draft.originalHousing} onChange={(event) => setField("originalHousing", event.target.value)} />
           </Field>
           <Field label="الجهة المرتبطة (شركة / متعهد / مقاول)" hint="تغييرها يحدّث الشركة والإدارة تلقائياً">
             <Select
@@ -964,11 +989,26 @@ export default function ResidentsPage() {
                 { label: "المبنى", value: detail.buildingName },
                 { label: "الغرفة / السرير", value: `${detail.roomName || "—"}${detail.bedLabel ? ` / ${detail.bedLabel}` : ""}` },
                 { label: "المتعهد", value: detail.contractorId ? (data.contractors || []).find((item) => item.id === detail.contractorId)?.name : "—" },
-                { label: "الدوام", value: detail.shift },
-                { label: "دورة الدوام", value: detail.dutyCycleStart ? formatDate(detail.dutyCycleStart) : "—" },
+                { label: "نوع الدوام", value: detail.shift || "—" },
+                { label: "نظام الدوام (الجدول)", value: detail.shiftTable || "—" },
+                { label: "دورة الدوام", value: detail.dutyLabel || "—" },
+                { label: "بداية دورة الدوام", value: detail.dutyCycleStart ? formatDate(detail.dutyCycleStart) : "—" },
+                {
+                  label: "الحالة الدورية",
+                  value: detail.dutyStatus ? (
+                    <Badge tone={detail.dutyStatus === "مداوم" ? "good" : detail.dutyStatus === "إجازة" ? "warn" : "muted"}>
+                      {detail.dutyStatus}
+                    </Badge>
+                  ) : (
+                    "—"
+                  ),
+                },
+                { label: "نوع النقل", value: detail.transportType || "—" },
+                { label: "وقت الانصراف", value: detail.departureTime || "—" },
                 { label: "العمر", value: detail.age ?? ageFrom(detail.birthDate) ?? "—" },
                 { label: "الجوال", value: detail.phone },
                 { label: "مكان الميلاد", value: detail.birthPlace },
+                { label: "السكن الأصلي", value: detail.originalHousing || "—" },
                 { label: "تاريخ السكن", value: detail.checkInDate ? formatDate(detail.checkInDate) : "—" },
                 { label: "آخر تحديث", value: detail.updatedAt ? formatDateTime(detail.updatedAt) : "—" },
               ]}

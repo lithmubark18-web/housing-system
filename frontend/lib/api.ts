@@ -13,7 +13,9 @@ import {
   type PendingAction,
 } from "./offlineStore";
 import { notifyRequestSms } from "./sms";
+import { writeEmergencyCache } from "./emergency";
 import type {
+  AttendancePage,
   AttendanceReport,
   AuditEntry,
   Bootstrap,
@@ -25,6 +27,8 @@ import type {
   ContractorWorker,
   Dashboard,
   DutyReport,
+  EmergencyMode,
+  EmergencyState,
   GroupRow,
   Guest,
   HousingRequest,
@@ -144,13 +148,17 @@ function offlineActionLabel(path: string, method: string): string {
   if (/^\/api\/guests\/.+/.test(path)) return "حذف زائر";
   if (path.startsWith("/api/requests")) return "طلب سكن";
   if (path.startsWith("/api/contractor-requests")) return "طلب متعهد";
+  if (path.startsWith("/api/attendance")) return "تحضير المتواجدين";
+  if (path.startsWith("/api/emergency")) return "وضع الطوارئ";
   return `تغيير على الخادم (${method})`;
 }
 
 const GUEST_STATUS_LABELS: Record<string, string> = { staying: "مقيم", extended: "مُمدَّد", ended: "منتهٍ" };
 
 function todayText(): string {
-  return new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
 function addDaysText(dateText: string, days: number): string {
@@ -320,6 +328,11 @@ function replayApply(action: PendingAction, data: unknown) {
   if (delMatch && upper === "DELETE") {
     const guestId = decodeURIComponent(delMatch[1]);
     saveGuestsCache(getGuestsCache<Guest>().filter((g) => g.id !== guestId));
+    return;
+  }
+  if (path.startsWith("/api/emergency") && data && typeof data === "object") {
+    const state = data as Partial<EmergencyState>;
+    if (Array.isArray(state.history)) writeEmergencyCache(state.history, state.updated_at ?? null);
   }
 }
 
@@ -1001,6 +1014,36 @@ export function endGuest(id: string, payload: Record<string, unknown>) {
 
 export function deleteGuest(id: string) {
   return request<{ ok: boolean }>(`/api/guests/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/* ------------------------------ تحضير المتواجدين ----------------------------- */
+
+export type AttendanceSaveRecord = { residentId: string; status: string; note?: string };
+
+export function getAttendance(date?: string, q?: string, from?: string, to?: string) {
+  return request<AttendancePage>(`/api/attendance${query({ date, q, from, to })}`);
+}
+
+export function saveAttendance(payload: { date: string; records: AttendanceSaveRecord[] }) {
+  return request<AttendancePage>("/api/attendance", { method: "POST", body: payload });
+}
+
+export function attendanceExportPath(date?: string, q?: string) {
+  return `/api/attendance/export.csv${query({ date, q })}`;
+}
+
+/* -------------------------------- وضع الطوارئ ------------------------------- */
+
+export function getEmergencyState() {
+  return request<EmergencyState>("/api/emergency");
+}
+
+export function saveEmergencyStage(payload: { mode: EmergencyMode; effectiveFrom: string; notes?: string }) {
+  return request<EmergencyState>("/api/emergency", { method: "POST", body: payload });
+}
+
+export function deleteEmergencyStage(key: string) {
+  return request<EmergencyState>(`/api/emergency/${encodeURIComponent(key)}`, { method: "DELETE" });
 }
 
 /* --------------------------------- Notifications ----------------------------- */

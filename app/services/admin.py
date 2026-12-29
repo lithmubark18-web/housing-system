@@ -64,6 +64,12 @@ def role_name_for_id(data: dict[str, Any], role_id: str) -> str:
         return "admin"
     if "contractor.portal" in perms:
         return "contractor"
+    if role_id == "r_dept_attendance":
+        return "deptAttendance"
+    if role_id == "r_dept_manager" or "requests.department" in perms:
+        return "deptManager"
+    if perms & {"attendance.view", "attendance.manage"}:
+        return "deptAttendance"
     if "requests.supervise" in perms:
         return "housingSupervisor"
     if "requests.security" in perms:
@@ -71,6 +77,15 @@ def role_name_for_id(data: dict[str, Any], role_id: str) -> str:
     if "requests.visitor" in perms:
         return "visitorSupervisor"
     return "housingSupervisor"
+
+
+DEPT_ATTENDANCE_ROLE = "r_dept_attendance"
+
+
+def _require_attendance_department(role_id: str, department: Any) -> None:
+    """مسؤول تحضير الإدارة يجب ربطه بإدارة محددة حتى لا يرى عمال كل الإدارات."""
+    if role_id == DEPT_ATTENDANCE_ROLE and not clean_str(department):
+        raise ServiceError("يرجى تحديد الإدارة لمسؤول تحضير الإدارة")
 
 
 def _username_taken(data: dict[str, Any], username: str, except_id: str | None = None) -> bool:
@@ -109,6 +124,10 @@ def create_user(data: dict[str, Any], payload: dict[str, Any], actor: dict[str, 
     contractor = contractor_by_id(data, contractor_id) if contractor_id else None
     if role_id == "r_contractor" and not contractor:
         raise ServiceError("يجب ربط حساب المتعهد بمتعهد موجود")
+    _require_attendance_department(
+        role_id,
+        (contractor or {}).get("department") if contractor else payload.get("department"),
+    )
     user = {
         "id": new_id("u_"),
         "name": name,
@@ -141,6 +160,22 @@ def create_user(data: dict[str, Any], payload: dict[str, Any], actor: dict[str, 
 
 def update_user(data: dict[str, Any], user: dict[str, Any], payload: dict[str, Any], actor: dict[str, Any] | None = None) -> dict[str, Any]:
     actor_id = str((actor or {}).get("id"))
+    # تحقق استباقي قبل أي تعديل: دور تحضير الإدارة يتطلب إدارة محددة.
+    prospective_role = clean_str(payload.get("roleId")) if "roleId" in payload else str(user.get("roleId") or "")
+    prospective_contractor_id = (
+        (payload.get("contractorId") or None) if "contractorId" in payload else user.get("contractorId")
+    )
+    prospective_contractor = (
+        contractor_by_id(data, prospective_contractor_id) if prospective_contractor_id else None
+    )
+    if prospective_contractor is not None:
+        prospective_department = (prospective_contractor.get("department"))
+    elif "department" in payload:
+        prospective_department = payload.get("department")
+    else:
+        prospective_department = user.get("department")
+    if prospective_role == DEPT_ATTENDANCE_ROLE:
+        _require_attendance_department(prospective_role, prospective_department)
     if "name" in payload:
         if not clean_str(payload.get("name")):
             raise ServiceError("يرجى إدخال الاسم")

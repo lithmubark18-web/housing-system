@@ -33,5 +33,8 @@ export function homeForRole(user: { permissions?: string[]; roleId?: string | nu
   if (permissions.has("reports.view")) return "/reports";
   if (permissions.has("admin.users")) return "/users";
   if (permissions.has("admin.settings") || permissions.has("audit.view") || permissions.has("admin.backup")) return "/admin";
+  if (user.roleId === "r_dept_attendance" || permissions.has("attendance.view") || permissions.has("attendance.manage")) {
+    return "/attendance";
+  }
   return "/about";
 }

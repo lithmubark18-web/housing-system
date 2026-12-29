@@ -3,11 +3,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import {
+  AlertTriangle,
   Bell,
   BookOpen,
   Building2,
   ChartColumn,
   CheckCheck,
+  ClipboardCheck,
   ClipboardList,
   Clock,
   CloudUpload,
@@ -32,6 +34,15 @@ import { routePath } from "@/lib/nav";
 import { can, canAny, roleLabel } from "@/lib/permissions";
 import { useApp } from "@/lib/store";
 import { timeAgo } from "@/lib/format";
+import {
+  EMERGENCY_DESCRIPTIONS,
+  EMERGENCY_EVENT,
+  EMERGENCY_LABELS,
+  emergencyMode,
+  writeEmergencyCache,
+} from "@/lib/emergency";
+import { syncEmergencyMode } from "@/lib/emergencySync";
+import type { EmergencyMode } from "@/lib/types";
 
 type NavItem = {
   href: string;
@@ -47,6 +58,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/residents", label: "السكان والموظفون", icon: UsersRound, permission: "residents.view", portal: "employees" },
   { href: "/housing", label: "السكن والأسرّة", icon: Building2, permission: "housing.view" },
   { href: "/operations", label: "المتابعة والحضور", icon: ClipboardList, permission: "operations.view" },
+  { href: "/attendance", label: "التحضير", icon: ClipboardCheck, any: ["attendance.view", "attendance.manage"] },
   {
     href: "/requests",
     label: "الطلبات والاعتمادات",
@@ -86,6 +98,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [results, setResults] = useState<Record<string, SearchGroupItem[]>>({});
   const [searching, setSearching] = useState(false);
+  const [emergency, setEmergency] = useState<EmergencyMode>("normal");
   const searchRef = useRef<HTMLDivElement | null>(null);
   const notifyRef = useRef<HTMLDivElement | null>(null);
 
@@ -109,7 +122,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       const portalItem = contractorPortalsOpen
         ? [{ href: "/contractor", label: "بوابة المتعهد", icon: Handshake }]
         : [];
-      return [...portalItem, { href: "/about", label: "الدليل", icon: BookOpen }];
+      const attendanceItem = contractorPortalsOpen
+        ? [{ href: "/attendance", label: "التحضير", icon: ClipboardCheck }]
+        : [];
+      return [...portalItem, ...attendanceItem, { href: "/about", label: "الدليل", icon: BookOpen }];
     }
     return items;
   }, [user, data?.settings?.portals]);
@@ -169,8 +185,43 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const lastSyncLabel = syncedAt
     ? `آخر مزامنة ${new Date(syncedAt).toLocaleTimeString("ar-EG-u-nu-latn", { hour: "2-digit", minute: "2-digit" })}`
     : "لم تتم مزامنة بعد";
-  const appVersion = data?.meta?.version || "2.2.5";
+  const appVersion = data?.meta?.version || "2.3.0";
   const onlineNow = online && !offline;
+
+  // وضع الطوارئ: يُحدَّث من بيانات الخادم ومن النسخة المحفوظة، ويُزامَن دورياً كل دقيقة.
+  useEffect(() => {
+    const state = data?.emergency;
+    if (state && typeof state === "object" && Array.isArray(state.history)) {
+      writeEmergencyCache(state.history, state.updated_at ?? null);
+    }
+    setEmergency(emergencyMode());
+  }, [data?.emergency]);
+
+  useEffect(() => {
+    const refreshFromCache = () => setEmergency(emergencyMode());
+    refreshFromCache();
+    window.addEventListener(EMERGENCY_EVENT, refreshFromCache);
+    window.addEventListener("storage", refreshFromCache);
+    const onOnline = () => {
+      void syncEmergencyMode(true);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void syncEmergencyMode();
+    };
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisible);
+    void syncEmergencyMode(true);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void syncEmergencyMode();
+    }, 60_000);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener(EMERGENCY_EVENT, refreshFromCache);
+      window.removeEventListener("storage", refreshFromCache);
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
 
   useEffect(() => {
     const onClick = (event: MouseEvent) => {
@@ -426,6 +477,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <button type="button" className="link-btn" onClick={() => logout()}>
               <LogOut size={14} /> خروج
             </button>
+          </div>
+        )}
+
+        {emergency !== "normal" && (
+          <div className={`emergency-banner emergency-${emergency}`} role="status">
+            <AlertTriangle size={18} />
+            <div>
+              <strong>{EMERGENCY_LABELS[emergency]}</strong>
+              <span>{EMERGENCY_DESCRIPTIONS[emergency]}</span>
+            </div>
           </div>
         )}
 

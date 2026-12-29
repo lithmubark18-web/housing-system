@@ -22,6 +22,7 @@ from app.services.common import (
     percent,
     today,
 )
+from app.services.emergency import ensure_emergency_allows
 
 
 # ---------------------------------------------------------------------------
@@ -333,6 +334,7 @@ def buildings_tree(data: dict[str, Any]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 def assign_bed(data: dict[str, Any], resident: dict[str, Any], bed_id: Any) -> dict[str, Any]:
+    ensure_emergency_allows(data, "bed_assign")
     bed = bed_by_id(data, bed_id)
     if not bed:
         raise ServiceError("السرير غير موجود", 404)
@@ -402,7 +404,7 @@ RESIDENT_FIELDS = (
     "serviceType", "baseStatus", "manualStatus", "buildingId", "roomId", "bedId",
     "checkInDate", "leaveUntil", "phone", "shiftTable", "dutyCycleStart",
     "dutyWorkDays", "dutyRestDays", "contractorId", "gender", "transportType",
-    "departureTime", "cardNumber", "birthDate", "birthPlace", "notes",
+    "departureTime", "cardNumber", "birthDate", "birthPlace", "originalHousing", "notes",
 )
 
 
@@ -438,6 +440,7 @@ def create_resident(data: dict[str, Any], payload: dict[str, Any], actor: dict[s
     resident["departureTime"] = clean_str(payload.get("departureTime"))
     resident["cardNumber"] = clean_str(payload.get("cardNumber"))
     resident["birthPlace"] = clean_str(payload.get("birthPlace"))
+    resident["originalHousing"] = clean_str(payload.get("originalHousing"))
     resident["buildingId"] = None
     resident["roomId"] = None
     resident["bedId"] = None
@@ -469,7 +472,7 @@ def update_resident(data: dict[str, Any], resident: dict[str, Any], payload: dic
         if field in merged:
             if field in {"dutyWorkDays", "dutyRestDays"}:
                 resident[field] = int_value(merged.get(field))
-            elif field in {"name", "employeeCode", "jobTitle", "company", "department", "shift", "rotation", "serviceType", "baseStatus", "phone", "shiftTable", "gender", "transportType", "departureTime", "cardNumber", "birthPlace"}:
+            elif field in {"name", "employeeCode", "jobTitle", "company", "department", "shift", "rotation", "serviceType", "baseStatus", "phone", "shiftTable", "gender", "transportType", "departureTime", "cardNumber", "birthPlace", "originalHousing"}:
                 resident[field] = clean_str(merged.get(field))
             elif field == "contractorId":
                 resident[field] = merged.get(field) or None
@@ -636,6 +639,7 @@ REQUEST_STATUSES = ["قيد المراجعة", "معتمد", "مرفوض", "قي
 
 
 def create_housing_request(data: dict[str, Any], payload: dict[str, Any], actor: dict[str, Any] | None = None) -> dict[str, Any]:
+    ensure_emergency_allows(data, "housing_request")
     resident = resident_by_id(data, payload.get("residentId")) if payload.get("residentId") else None
     request_type = clean_str(payload.get("requestType")) or "أخرى"
     details = clean_str(payload.get("details"))

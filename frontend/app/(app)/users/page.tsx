@@ -55,6 +55,7 @@ const ROLE_PERMISSION_GROUPS: Record<string, string> = {
   operations: "المتابعة",
   requests: "الطلبات",
   contractors: "المتعهدون",
+  attendance: "التحضير",
   reports: "التقارير",
   admin: "الإدارة",
   audit: "سجل العمليات",
@@ -67,6 +68,7 @@ const EMPTY_USER = {
   roleId: "r_housing",
   phone: "",
   contractorId: "",
+  companyName: "",
   department: "",
   housingType: "",
   isActive: true,
@@ -85,6 +87,19 @@ const DEPARTMENT_OPTIONS = [
   { value: "إدارة التعبئة", label: "إدارة التعبئة" },
   { value: "إدارة الصيانة", label: "إدارة الصيانة" },
 ];
+
+/** مفتاح مطابقة الإدارة (نفس منطق الخادم): يتجاهل الهمزات والتاء المربوطة وبادئة «إدارة». */
+function departmentKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه")
+    .replace(/ـ/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/^(اداره|الاداره|الادارة)\s+/, "");
+}
 
 export default function UsersPage() {
   const { data, user, offline, reload } = useApp();
@@ -158,6 +173,59 @@ export default function UsersPage() {
     }
     return Array.from(seen, ([value, label]) => ({ value, label }));
   }, [data]);
+  const companyOptions = useMemo(() => {
+    const contractorNames = new Set((data?.contractors || []).map((contractor) => (contractor.name || "").trim()));
+    const seen = new Map<string, string>();
+    for (const resident of data?.residents || []) {
+      if (resident.contractorId) continue;
+      const name = (resident.company || "").trim();
+      if (!name || name === "زائر" || name === "غير محدد" || contractorNames.has(name)) continue;
+      if (!seen.has(name)) seen.set(name, name);
+    }
+    for (const account of data?.users || []) {
+      const name = (account.companyName || "").trim();
+      if (name && !seen.has(name)) seen.set(name, name);
+    }
+    return Array.from(seen, ([value, label]) => ({ value, label }));
+  }, [data]);
+  /** إدارات كل شركة: تُجمع الإدارات المكررة باختلاف رسم الحروف (ة/ه، أ/ا...). */
+  const departmentsByCompany = useMemo(() => {
+    const map = new Map<string, Map<string, { label: string; count: number }>>();
+    for (const resident of data?.residents || []) {
+      if (resident.contractorId) continue;
+      const company = (resident.company || "").trim();
+      const raw = (resident.department || "").trim();
+      if (!company || !raw) continue;
+      const groups = map.get(company) || new Map<string, { label: string; count: number }>();
+      const key = departmentKey(raw);
+      if (!key) continue;
+      const current = groups.get(key);
+      if (current) current.count += 1;
+      else groups.set(key, { label: raw, count: 1 });
+      map.set(company, groups);
+    }
+    return map;
+  }, [data]);
+  const companyDepartmentOptions = useMemo(() => {
+    const groups = departmentsByCompany.get(userDraft.companyName.trim());
+    if (!groups) return [];
+    return Array.from(groups.values())
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "ar"))
+      .map((item) => ({ value: item.label, label: item.label }));
+  }, [departmentsByCompany, userDraft.companyName]);
+  const departmentSelectOptions = useMemo(() => {
+    const options =
+      userDraft.roleId === "r_dept_attendance"
+        ? userDraft.companyName.trim()
+          ? companyDepartmentOptions
+          : []
+        : departmentOptions;
+    const current = userDraft.department.trim();
+    if (current && !options.some((option) => option.value === current)) {
+      return [...options, { value: current, label: current }];
+    }
+    return options;
+  }, [userDraft.roleId, userDraft.companyName, userDraft.department, companyDepartmentOptions, departmentOptions]);
   const userCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const account of data?.users || []) {
@@ -171,7 +239,7 @@ export default function UsersPage() {
     const needle = userQuery.trim().toLowerCase();
     return (data?.users || []).filter((account) => {
       if (!needle) return true;
-      return [account.name, account.username, account.phone, account.roleName, account.contractorName, account.department]
+      return [account.name, account.username, account.phone, account.roleName, account.contractorName, account.department, account.companyName]
         .filter(Boolean)
         .join(" ")
         .toLowerCase()
@@ -255,6 +323,7 @@ export default function UsersPage() {
       roleId: account.roleId || roleOptions[0]?.value || "r_housing",
       phone: account.phone || "",
       contractorId: account.contractorId || "",
+      companyName: account.companyName || "",
       department: account.department || contractorDepartments.get(account.contractorId || "") || "",
       housingType: account.housingType || "",
       isActive: account.isActive !== false,
@@ -271,6 +340,12 @@ export default function UsersPage() {
     if (editingUser && userDraft.password && userDraft.password.length < 6) return setUserFormError("كلمة المرور 6 أحرف على الأقل");
     if (userDraft.roleId === "r_contractor" && !userDraft.contractorId) return setUserFormError("اربط حساب المتعهد بمتعهد");
     if (userDraft.roleId === "r_dept_manager" && !userDraft.department) return setUserFormError("اختر إدارة مدير الإدارة");
+    if (userDraft.roleId === "r_dept_attendance" && !userDraft.companyName.trim()) {
+      return setUserFormError("يرجى تحديد الشركة لمسؤول تحضير الإدارة");
+    }
+    if (userDraft.roleId === "r_dept_attendance" && !userDraft.department.trim()) {
+      return setUserFormError("يرجى تحديد الإدارة لمسؤول تحضير الإدارة");
+    }
     if (userDraft.roleId === "r_housing" && userDraft.housingType !== "internal" && userDraft.housingType !== "external") {
       return setUserFormError("حدد نوع السكن لمراقب السكن — داخلي أو خارجي");
     }
@@ -288,6 +363,7 @@ export default function UsersPage() {
         department: userDraft.department.trim(),
         housingType: userDraft.roleId === "r_housing" ? userDraft.housingType : null,
       };
+      if (userDraft.roleId === "r_dept_attendance") payload.companyName = userDraft.companyName.trim();
       if (userDraft.password) payload.password = userDraft.password;
       if (editingUser) await updateUser(editingUser.id, payload);
       else await createUser(payload);
@@ -462,7 +538,7 @@ export default function UsersPage() {
               <div className="table-scroll">
                 <table className="residents-table">
                   <thead>
-                    <tr><th>المستخدم</th><th>اسم الدخول</th><th>الدور</th><th>الإدارة</th><th>نوع السكن</th><th>الجوال</th><th>المتعهد / التابعون</th><th>آخر دخول</th><th>الحالة</th><th>إجراءات</th></tr>
+                    <tr><th>المستخدم</th><th>اسم الدخول</th><th>الدور</th><th>الإدارة / الشركة</th><th>نوع السكن</th><th>الجوال</th><th>المتعهد / التابعون</th><th>آخر دخول</th><th>الحالة</th><th>إجراءات</th></tr>
                   </thead>
                   <tbody>
                     {filteredUsers.map((account) => (
@@ -470,7 +546,7 @@ export default function UsersPage() {
                         <td><strong>{account.name}</strong>{account.mustChangePassword && <small className="block-note warn-note">يجب تغيير كلمة المرور</small>}</td>
                         <td><code className="code-chip">{account.username}</code></td>
                         <td><Badge tone={account.roleId === "r_admin" ? "warn" : "info"}>{account.roleName || roleLabel(account.roleId, account.role)}</Badge></td>
-                        <td>{account.department || "—"}</td>
+                        <td>{account.department || "—"}{account.companyName && <small className="block-note">{account.companyName}</small>}</td>
                         <td>{account.roleId === "r_housing" ? <Badge tone={account.housingType === "external" ? "warn" : "good"}>{account.housingType === "external" ? "خارجي" : account.housingType === "internal" ? "داخلي" : "غير محدد"}</Badge> : "—"}</td>
                         <td>{account.phone || "—"}</td>
                         <td>
@@ -611,21 +687,39 @@ export default function UsersPage() {
               />
             </Field>
           )}
+          {userDraft.roleId === "r_dept_attendance" && (
+            <Field
+              label="الشركة"
+              required
+              hint="تظهر إدارات الشركة المختارة — يحضّر المستخدم عمال إدارته في هذه الشركة فقط"
+            >
+              <Select
+                value={userDraft.companyName}
+                onChange={(event) =>
+                  setUserDraft({ ...userDraft, companyName: event.target.value, department: "" })
+                }
+                options={companyOptions}
+                placeholder="اختر الشركة..."
+              />
+            </Field>
+          )}
           <Field
             label="الإدارة"
-            required={userDraft.roleId === "r_dept_manager"}
+            required={userDraft.roleId === "r_dept_manager" || userDraft.roleId === "r_dept_attendance"}
             hint={
               userDraft.roleId === "r_dept_manager"
                 ? "يرى مدير الإدارة طلبات متعهدي إدارته فقط"
-                : userDraft.roleId === "r_contractor"
-                  ? "تُدار من تبويب المتعهدين — تغيير إدارة المتعهد يحدّث الحساب تلقائياً"
-                  : "ربط الحساب بإدارة (اختياري)"
+                : userDraft.roleId === "r_dept_attendance"
+                  ? "يسجّل مسؤول التحضير حضور عمال إدارته في الشركة المحددة فقط — الشركة والإدارة إلزاميتان"
+                  : userDraft.roleId === "r_contractor"
+                    ? "تُدار من تبويب المتعهدين — تغيير إدارة المتعهد يحدّث الحساب تلقائياً"
+                    : "ربط الحساب بإدارة (اختياري)"
             }
           >
             <Select
               value={userDraft.department}
               onChange={(event) => setUserDraft({ ...userDraft, department: event.target.value })}
-              options={departmentOptions}
+              options={departmentSelectOptions}
               placeholder="اختر الإدارة..."
               disabled={userDraft.roleId === "r_contractor"}
             />

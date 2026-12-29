@@ -242,7 +242,7 @@ def backup(
             "app": settings.app_name,
             "version": settings.app_version,
             "exportedAt": now_iso(),
-            "schemaVersion": data.get("schemaVersion", 3),
+            "schemaVersion": data.get("schemaVersion", 4),
             "counts": counts(data),
             "mode": store.mode,
         },

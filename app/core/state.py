@@ -38,6 +38,8 @@ LIST_KEYS = (
     "notifications",
     "auditLog",
     "guests",
+    "attendanceRecords",
+    "emergencyStages",
 )
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -305,8 +307,8 @@ def normalize_state(data: dict[str, Any]) -> bool:
         if not isinstance(value, list):
             data[key] = []
             changed = True
-    if data.get("schemaVersion") != 3:
-        data["schemaVersion"] = 3
+    if data.get("schemaVersion") != 4:
+        data["schemaVersion"] = 4
         changed = True
     if not isinstance(data.get("settings"), dict):
         data["settings"] = copy.deepcopy(DEFAULT_SETTINGS)
@@ -593,7 +595,7 @@ class StateStore:
                 "mode": self.mode,
                 "stateKey": settings.state_key if self.mode == "postgres" else str(settings.data_path),
                 "counts": counts(self._data),
-                "schemaVersion": self._data.get("schemaVersion", 3),
+                "schemaVersion": self._data.get("schemaVersion", 4),
                 "revision": int(self._data.get("stateRevision") or 0),
             }
 

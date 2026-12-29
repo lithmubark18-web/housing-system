@@ -223,6 +223,33 @@ def _normalize_text(value: Any) -> str:
     return " ".join(str(value or "").strip().casefold().split())
 
 
+def _unify_arabic(text: str) -> str:
+    """توحيد أشكال الحروف العربية: الهمزات والتاء المربوطة والياء والتطويل."""
+    return (
+        text.replace("أ", "ا")
+        .replace("إ", "ا")
+        .replace("آ", "ا")
+        .replace("ى", "ي")
+        .replace("ة", "ه")
+        .replace("ـ", "")
+    )
+
+
+def _company_key(value: Any) -> str:
+    """مفتاح مطابقة اسم الشركة."""
+    return " ".join(_unify_arabic(_normalize_text(value)).split())
+
+
+def _department_key(value: Any) -> str:
+    """مفتاح مطابقة الإدارة: يتجاهل اختلاف الحروف وبادئة «إدارة»."""
+    text = " ".join(_unify_arabic(_normalize_text(value)).split())
+    for prefix in ("اداره ", "الاداره ", "الادارة "):
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+            break
+    return text
+
+
 def department_manager_scope(user: dict[str, Any], roles: Any = None) -> str | None:
     """قسم مدير الإدارة، أو None إذا لم يكن مدير إدارة مقيّداً بقسمه.
 
@@ -233,7 +260,12 @@ def department_manager_scope(user: dict[str, Any], roles: Any = None) -> str | N
     role_id = str(user.get("roleId") or "").strip()
     if role_id == "r_admin" or perms & {"admin.users", "admin.settings"}:
         return None
-    is_department_manager = role_id == "r_dept_manager" or DEPARTMENT_PERMISSION in perms
+    is_department_manager = (
+        role_id in {"r_dept_manager", "r_dept_attendance"}
+        or DEPARTMENT_PERMISSION in perms
+        or "attendance.manage" in perms
+        or "attendance.view" in perms
+    )
     if not is_department_manager:
         return None
     if perms & BROAD_DEPARTMENT_PERMISSIONS:
@@ -241,17 +273,38 @@ def department_manager_scope(user: dict[str, Any], roles: Any = None) -> str | N
     return _normalize_text(user.get("department"))
 
 
+def department_company_scope(user: dict[str, Any], roles: Any = None) -> str:
+    """شركة المستخدم المقيّد بالإدارة (فارغة = كل الشركات).
+
+    مستخدم تحضير الإدارة يُربط بشركة وإدارة؛ عند تحديد الشركة يرى عمال تلك
+    الشركة في إدارته فقط. مدير الإدارة يبقى على نطاق الإدارة دون تقييد بشركة.
+    """
+    perms = _role_permission_set(user, roles)
+    role_id = str(user.get("roleId") or "").strip()
+    if role_id == "r_admin" or perms & {"admin.users", "admin.settings"}:
+        return ""
+    if role_id != "r_dept_attendance" and not (perms & {"attendance.manage", "attendance.view"}):
+        return ""
+    return _company_key(user.get("companyName"))
+
+
 def department_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
-    """تقييد بيانات مدير الإدارة على متعهدي قسمه وعمالهم وطلباتهم فقط."""
+    """تقييد بيانات مدير الإدارة على متعهدي قسمه وعمالهم وطلباتهم فقط.
+
+    مستخدم تحضير الإدارة المرتبط بشركة يرى فقط عمال إدارته في تلك الشركة،
+    ولا يرى عمال المتعهدين والمقاولين (لهم حساباتهم المرتبطة بهم).
+    """
     department = department_manager_scope(user, data.get("roles"))
     if department is None:
         return data
+    dept_key = _department_key(department)
+    company = department_company_scope(user, data.get("roles"))
 
     scoped = dict(data)
     list_keys = (
         "buildings", "rooms", "beds", "residents", "contractors", "contractorWorkers",
         "contractorRequests", "guests", "requests", "rotations", "attendance",
-        "dutyRecords", "dutyLogs", "movements", "notifications", "auditLog",
+        "attendanceRecords", "dutyRecords", "dutyLogs", "movements", "notifications", "auditLog",
     )
     if not department:
         for key in list_keys:
@@ -264,22 +317,29 @@ def department_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[s
             ]
         return scoped
 
-    contractors = [
+    contractors = [] if company else [
         item for item in data.get("contractors", [])
-        if _normalize_text(item.get("department")) == department
+        if _department_key(item.get("department")) == dept_key
     ]
     contractor_ids = {
         str(item.get("id")) for item in contractors if item.get("id") is not None
     }
 
-    residents = [
-        item for item in data.get("residents", [])
-        if (
-            item.get("contractorId") is not None
-            and str(item.get("contractorId")) in contractor_ids
-        )
-        or _normalize_text(item.get("department")) == department
-    ]
+    if company:
+        residents = [
+            item for item in data.get("residents", [])
+            if _department_key(item.get("department")) == dept_key
+            and _company_key(item.get("company")) == company
+        ]
+    else:
+        residents = [
+            item for item in data.get("residents", [])
+            if (
+                item.get("contractorId") is not None
+                and str(item.get("contractorId")) in contractor_ids
+            )
+            or _department_key(item.get("department")) == dept_key
+        ]
     resident_ids = {
         str(item.get("id")) for item in residents if item.get("id") is not None
     }
@@ -353,7 +413,7 @@ def department_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[s
             or (item.get("roomId") is not None and str(item.get("roomId")) in room_ids)
             or (item.get("bedId") is not None and str(item.get("bedId")) in bed_ids)
         ]
-    for key in ("attendance", "dutyRecords", "dutyLogs", "movements"):
+    for key in ("attendance", "attendanceRecords", "dutyRecords", "dutyLogs", "movements"):
         if isinstance(data.get(key), list):
             scoped[key] = [
                 row for row in data.get(key, [])
@@ -365,7 +425,10 @@ def department_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[s
         scoped["users"] = [
             item for item in data.get("users", [])
             if str(item.get("id")) == str(user.get("id"))
-            or _normalize_text(item.get("department")) == department
+            or (
+                _department_key(item.get("department")) == dept_key
+                and (not company or _company_key(item.get("companyName")) == company)
+            )
         ]
 
     # سجل التدقيق عام على مستوى النظام؛ لا يُعرض لمدير الإدارة.
@@ -392,9 +455,9 @@ def department_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[s
                 if note_contractor in contractor_ids:
                     visible.append(note)
                 continue
-            note_department = _normalize_text(note.get("department"))
+            note_department = _department_key(note.get("department"))
             if note_department:
-                if note_department == department:
+                if note_department == dept_key:
                     visible.append(note)
                 continue
             # إشعارات قديمة سُجّلت قبل ربطها بالمتعهد: نطابق اسم متعهد من القسم داخل النص.
@@ -424,7 +487,7 @@ def _role_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[str, A
         for key in (
             "buildings", "rooms", "beds", "residents", "contractors", "contractorWorkers",
             "contractorRequests", "guests", "requests", "rotations", "attendance",
-            "dutyRecords", "dutyLogs", "movements",
+            "attendanceRecords", "dutyRecords", "dutyLogs", "movements",
         ):
             if isinstance(data.get(key), list):
                 scoped[key] = []
@@ -483,7 +546,7 @@ def _role_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[str, A
             or (r.get("roomId") is not None and str(r.get("roomId")) in room_ids)
             or (r.get("bedId") is not None and str(r.get("bedId")) in bed_ids)
         ]
-    for key in ("attendance", "dutyRecords", "dutyLogs", "movements"):
+    for key in ("attendance", "attendanceRecords", "dutyRecords", "dutyLogs", "movements"):
         if isinstance(data.get(key), list):
             scoped[key] = [
                 row for row in data.get(key, [])

@@ -115,12 +115,18 @@ def apply_portal_scope(
         ]
 
     # إبقاء الطلبات المرتبطة بسكان ما زالوا ظاهرين فقط.
+    visible_residents = {str(row.get("id")) for row in scoped.get("residents", [])}
     if isinstance(scoped.get("requests"), list):
-        visible_residents = {str(row.get("id")) for row in scoped.get("residents", [])}
         scoped["requests"] = [
             row
             for row in scoped.get("requests", [])
             if not row.get("residentId") or str(row.get("residentId")) in visible_residents
+        ]
+    if isinstance(scoped.get("attendanceRecords"), list):
+        scoped["attendanceRecords"] = [
+            row
+            for row in scoped.get("attendanceRecords", [])
+            if str(row.get("residentId") or "") in visible_residents
         ]
     return scoped
 

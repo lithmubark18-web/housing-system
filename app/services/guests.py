@@ -13,6 +13,7 @@ from app.services.common import (
     parse_date,
     today,
 )
+from app.services.emergency import ensure_emergency_allows
 from app.services.housing import (
     bed_by_id,
     building_by_id,
@@ -136,6 +137,7 @@ def create_guest(data: dict[str, Any], payload: dict[str, Any], actor: dict[str,
         days = 1
     if days < 1 or days > 90:
         raise ServiceError("عدد أيام التسكين يجب أن يكون بين 1 و 90")
+    ensure_emergency_allows(data, "guest_create")
 
     bed_id = clean_str(payload.get("bedId"))
     bed = _validate_bed(data, bed_id)
@@ -192,6 +194,7 @@ def extend_guest(data: dict[str, Any], guest_id: Any, payload: dict[str, Any], a
     approval = clean_str(payload.get("approvalBy"))
     if approval not in {"الإدارة العليا", "مدير الشؤون الإدارية", "مشرف السكن"}:
         raise ServiceError("جهة الاعتماد يجب أن تكون: الإدارة العليا أو مدير الشؤون الإدارية أو مشرف السكن")
+    ensure_emergency_allows(data, "guest_extend")
     same_housing = bool(payload.get("sameHousing", True))
     new_bed_id = clean_str(payload.get("newBedId")) if not same_housing else clean_str(guest.get("bedId"))
     if not same_housing and not new_bed_id:

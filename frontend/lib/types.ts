@@ -99,6 +99,7 @@ export type Resident = {
   cardNumber?: string;
   birthDate?: string | null;
   birthPlace?: string;
+  originalHousing?: string;
   notes?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -202,6 +203,11 @@ export type ContractorRequest = {
   bedLabel?: string;
   roomName?: string;
   formNo?: string;
+  workerHousing?: string;
+  housingLabel?: string;
+  isHoused?: boolean;
+  isNonHoused?: boolean;
+  targetResidentId?: string | null;
   previousExclusions?: Array<{ at: string; contractorId?: string; contractorName?: string; contractor?: string; reason?: string; notes?: string }>;
 };
 
@@ -362,6 +368,11 @@ export type Bootstrap = {
   contractorPortal?: ContractorPortal | null;
   portalClosed?: boolean;
   smsContacts?: Array<{ id: string; name: string; phone: string; department?: string }>;
+  attendanceRecords?: AttendanceRecord[];
+  attendanceStatuses?: string[];
+  emergencyStages?: EmergencyStage[];
+  emergencyModes?: EmergencyMode[];
+  emergency?: EmergencyState | null;
   meta: {
     mode: string;
     serverTime: string;
@@ -453,6 +464,195 @@ export type AttendanceReport = {
   total: number;
   rows: GroupRow[];
   summary: Record<string, number>;
+};
+
+/* --------------------- تحضير المتواجدين اليومي (v2.3) --------------------- */
+
+export type AttendanceStatus = "متواجد" | "إجازة" | "غائب" | "غير موجود";
+
+export type AttendanceStatusCounts = Record<string, number>;
+
+export type AttendanceSummary = {
+  total: number;
+  marked: number;
+  unmarked: number;
+  present: number;
+  onLeave: number;
+  absent: number;
+  missing: number;
+};
+
+export type AttendanceWorkerReport = {
+  residentId: string;
+  name: string;
+  employeeCode: string;
+  department: string;
+  location?: string;
+  isHoused?: boolean;
+  homeLocation?: string;
+  dutyStatus?: string;
+  dutyLabel?: string;
+  presence?: string;
+  periodDays?: number;
+  presentDays?: number;
+  leaveDays?: number;
+  absentDays?: number;
+  missingDays?: number;
+  status: string;
+  note: string;
+};
+
+export type AttendanceLocationReport = {
+  location: string;
+  buildingName: string;
+  roomName: string;
+  bedLabel: string;
+  isHoused: boolean;
+  total: number;
+  byStatus: AttendanceStatusCounts;
+  dutyByStatus?: AttendanceStatusCounts;
+  workers?: AttendanceWorkerReport[];
+};
+
+export type AttendanceDepartmentReport = {
+  department: string;
+  total: number;
+  byStatus: AttendanceStatusCounts;
+  dutyByStatus?: AttendanceStatusCounts;
+  locations: AttendanceLocationReport[];
+};
+
+export type AttendanceCompanyReport = {
+  company: string;
+  total: number;
+  byStatus: AttendanceStatusCounts;
+  dutyByStatus?: AttendanceStatusCounts;
+  locations: AttendanceLocationReport[];
+  departments?: AttendanceDepartmentReport[];
+  nonHousedTotal?: number;
+  nonHousedWorkers?: AttendanceWorkerReport[];
+};
+
+export type AttendanceDailyReport = {
+  companies: AttendanceCompanyReport[];
+  totals: { total: number; companies: number; byStatus: AttendanceStatusCounts; dutyByStatus?: AttendanceStatusCounts };
+};
+
+export type AttendanceRow = {
+  residentId: string;
+  id: string;
+  name: string;
+  employeeCode: string;
+  cardNumber: string;
+  jobTitle: string;
+  company: string;
+  department: string;
+  contractorId?: string | null;
+  serviceType: string;
+  baseStatus: string;
+  homeLocation: string;
+  dutyStatus: string;
+  dutyLabel?: string;
+  isHoused: boolean;
+  isNonHoused: boolean;
+  buildingId?: string | null;
+  roomId?: string | null;
+  bedId?: string | null;
+  buildingName: string;
+  roomName: string;
+  bedLabel: string;
+  location: string;
+  presence?: string;
+  periodDays?: number;
+  presentDays?: number;
+  leaveDays?: number;
+  absentDays?: number;
+  missingDays?: number;
+  status: string;
+  note: string;
+  marked: boolean;
+  markedBy: string;
+  markedByUsername: string;
+  markedAt: string;
+};
+
+export type AttendancePage = {
+  date: string;
+  dateFrom?: string;
+  dateTo?: string;
+  periodDays?: number;
+  rangeMode?: boolean;
+  rows: AttendanceRow[];
+  items: AttendanceRow[];
+  total: number;
+  summary: AttendanceSummary;
+  byStatus: AttendanceStatusCounts;
+  report: AttendanceDailyReport;
+  statuses: string[];
+  defaultStatus: string;
+  canManage: boolean;
+  scope: "all" | "department" | "contractor" | string;
+  scopeCompany?: string;
+  scopeDepartment?: string;
+  updatedAt?: string | null;
+};
+
+export type AttendanceRecord = {
+  id?: string;
+  date: string;
+  residentId: string;
+  status: string;
+  note?: string;
+  markedBy?: string;
+  markedByUsername?: string;
+  markedById?: string;
+  markedAt?: string;
+};
+
+/* ---------------------------- وضع الطوارئ (v2.3) --------------------------- */
+
+export type EmergencyMode = "normal" | "yellow" | "orange" | "red";
+
+export type EmergencyStage = {
+  id?: string;
+  mode: EmergencyMode;
+  effectiveFrom: string;
+  notes?: string;
+  createdBy?: string | null;
+  createdByName?: string;
+  createdAt?: string;
+  updatedBy?: string | null;
+  updatedByName?: string;
+  updatedAt?: string;
+};
+
+export type EmergencyHistoryItem = {
+  id?: string | null;
+  mode: EmergencyMode;
+  modeLabel: string;
+  effectiveFrom: string;
+  notes: string;
+  createdBy?: string | null;
+  createdByName: string;
+  createdAt: string;
+  updatedBy?: string | null;
+  updatedByName: string;
+  updatedAt: string;
+  isFuture: boolean;
+  isCurrent: boolean;
+};
+
+export type EmergencyState = {
+  date: string;
+  mode: EmergencyMode;
+  label: string;
+  description: string;
+  effectiveFrom?: string | null;
+  history: EmergencyHistoryItem[];
+  labels: Record<string, string>;
+  descriptions: Record<string, string>;
+  modes: EmergencyMode[];
+  updated_at?: string | null;
 };
 
 export type DutyReport = {

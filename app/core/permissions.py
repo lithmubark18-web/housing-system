@@ -58,6 +58,9 @@ PERMISSIONS: list[dict[str, str]] = [
     {"id": "audit.view", "label": "عرض سجل العمليات (Audit Log)", "group": "الإدارة"},
     {"id": "admin.settings", "label": "إعدادات النظام", "group": "الإدارة"},
     {"id": "admin.backup", "label": "النسخ الاحتياطي والاستعادة", "group": "الإدارة"},
+    # تحضير المتواجدين اليومي (عرض/اعتماد) — صلاحيات مستقلة عن بوابة المتعهد.
+    {"id": "attendance.view", "label": "عرض تحضير المتواجدين", "group": "الشاشات"},
+    {"id": "attendance.manage", "label": "اعتماد تحضير المتواجدين اليومي", "group": "العمليات"},
 ]
 
 PERMISSION_IDS: tuple[str, ...] = tuple(p["id"] for p in PERMISSIONS)
@@ -84,6 +87,8 @@ ROLE_DEFAULT_PERMISSIONS: dict[str, list[str]] = {
         "requests.department",
         "contractors.view",
     ],
+    # مسؤول تحضير الإدارة: يسجّل حضور عمال إدارته فقط (لا صلاحيات أخرى).
+    "r_dept_attendance": ["attendance.view", "attendance.manage"],
 }
 
 SYSTEM_ROLES: list[dict[str, Any]] = [
@@ -129,6 +134,13 @@ SYSTEM_ROLES: list[dict[str, Any]] = [
         "isSystem": True,
         "permissionIds": ROLE_DEFAULT_PERMISSIONS["r_dept_manager"],
     },
+    {
+        "id": "r_dept_attendance",
+        "name": "مسؤول تحضير الإدارة",
+        "description": "تسجيل واعتماد الحضور اليومي لعمال إدارته فقط",
+        "isSystem": True,
+        "permissionIds": ROLE_DEFAULT_PERMISSIONS["r_dept_attendance"],
+    },
 ]
 
 ROLE_DEFAULT_BY_ROLE: dict[str, str] = {
@@ -138,6 +150,7 @@ ROLE_DEFAULT_BY_ROLE: dict[str, str] = {
     "visitorSupervisor": "r_visitor",
     "housingSupervisor": "r_housing",
     "deptManager": "r_dept_manager",
+    "deptAttendance": "r_dept_attendance",
 }
 
 ROLE_LABELS: dict[str, str] = {
@@ -147,6 +160,7 @@ ROLE_LABELS: dict[str, str] = {
     "visitorSupervisor": "مراقب الزوار",
     "contractor": "متعهد/مقاول",
     "deptManager": "مدير إدارة المتعهد/المقاول",
+    "deptAttendance": "مسؤول تحضير الإدارة",
 }
 
 

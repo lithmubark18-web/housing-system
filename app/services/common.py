@@ -154,7 +154,7 @@ def is_staff(user: dict[str, Any], roles: Iterable[dict[str, Any]]) -> bool:
     return bool(perms & {
         "dashboard.view", "residents.view", "housing.view", "operations.view",
         "reports.view", "requests.supervise", "requests.security", "requests.visitor",
-        "admin.users",
+        "admin.users", "attendance.view", "attendance.manage",
     })
 
 

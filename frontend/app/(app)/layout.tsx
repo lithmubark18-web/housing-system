@@ -29,6 +29,7 @@ const ROUTE_ACCESS: Array<{ path: string; permission?: string; any?: string[] }>
   { path: "/contractors", any: ["contractors.manage", "contractors.view", "housing.view"] },
   { path: "/guests", any: ["guests.view", "guests.manage"] },
   { path: "/reports", permission: "reports.view" },
+  { path: "/attendance", any: ["attendance.view", "attendance.manage", "contractor.portal"] },
   { path: "/admin", any: ["admin.settings", "admin.backup", "audit.view"] },
   { path: "/users", permission: "admin.users" },
   { path: "/settings", permission: "admin.settings" },

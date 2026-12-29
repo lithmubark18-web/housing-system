@@ -98,7 +98,18 @@ const EMPTY_CONTRACTOR_REQUEST = {
   workerBirthDate: "",
   workerBirthPlace: "",
   reason: "",
+  workerHousing: "مسكن",
 };
+
+const WORKER_HOUSING_OPTIONS = [
+  { value: "مسكن", label: "مسكن" },
+  { value: "غير مسكن", label: "غير مسكن" },
+];
+
+function isNonHousedRequest(request: ContractorRequest | null | undefined): boolean {
+  if (!request || request.requestType !== "new_worker") return false;
+  return Boolean(request.isNonHoused) || request.workerHousing === "غير مسكن" || request.housingLabel === "غير مسكن";
+}
 
 const EMPTY_HOUSING_REQUEST = {
   residentId: "",
@@ -264,6 +275,13 @@ export default function RequestsPage() {
     if (!createDraft.contractorId) return [];
     return (data?.residents || []).filter((resident) => resident.contractorId === createDraft.contractorId);
   }, [data, createDraft.contractorId]);
+
+  const selectedContractor = useMemo(
+    () => (data?.contractors || []).find((contractor) => contractor.id === createDraft.contractorId) || null,
+    [data, createDraft.contractorId],
+  );
+  const selectedContractorNoQuota =
+    typeof selectedContractor?.stats?.freeQuota === "number" && selectedContractor.stats.freeQuota <= 0;
 
   const pendingTotal = (counts.total ?? data?.meta?.pendingCounts?.total ?? 0) || 0;
 
@@ -472,6 +490,7 @@ export default function RequestsPage() {
         workerBirthDate: createDraft.workerBirthDate || undefined,
         workerBirthPlace: createDraft.workerBirthPlace.trim() || undefined,
         reason: createDraft.reason.trim() || undefined,
+        ...(createDraft.requestType === "new_worker" ? { workerHousing: createDraft.workerHousing || "مسكن" } : {}),
       });
       setCreateOpen(false);
       setCreateDraft({ ...EMPTY_CONTRACTOR_REQUEST });
@@ -671,7 +690,10 @@ export default function RequestsPage() {
                           </div>
                         </td>
                         <td>{request.contractorName}</td>
-                        <td><Badge tone={request.requestType === "new_worker" ? "info" : "warn"}>{request.typeLabel || requestTypeLabel(request.requestType)}</Badge></td>
+                        <td>
+                          <Badge tone={request.requestType === "new_worker" ? "info" : "warn"}>{request.typeLabel || requestTypeLabel(request.requestType)}</Badge>
+                          {isNonHousedRequest(request) && <small className="block-note">غير مسكن</small>}
+                        </td>
                         <td><Badge tone={statusTone(request.stage)} dot>{request.stageLabel || stageLabel(request.stage)}</Badge></td>
                         <td>{request.workerAge ? `${formatNumber(request.workerAge)} سنة` : "—"}</td>
                         <td>{timeAgo(request.createdAt)}</td>
@@ -808,17 +830,22 @@ export default function RequestsPage() {
 
       {/* --------------------------- تفاصيل طلب المتعهد --------------------------- */}
       <Modal open={!!detail} title="تفاصيل طلب المتعهد" subtitle={detail ? `${detail.workerName} — ${detail.contractorName}` : undefined} onClose={() => setDetail(null)} wide>
-        {detail && (
+        {detail && (() => {
+          const nonHoused = isNonHousedRequest(detail);
+          return (
           <div className="stack-lg">
             <InfoGrid
               items={[
                 { label: "رقم الطلب", value: detail.id },
                 { label: "نوع الطلب", value: detail.typeLabel || requestTypeLabel(detail.requestType) },
                 { label: "المرحلة", value: <Badge tone={statusTone(detail.stage)}>{detail.stageLabel || stageLabel(detail.stage)}</Badge> },
+                ...(detail.requestType === "new_worker"
+                  ? [{ label: "خيار السكن", value: nonHoused ? <Badge tone="muted">غير مسكن</Badge> : "مسكن" }]
+                  : []),
                 { label: "إدارة المتعهد", value: detail.contractor?.department || "—" },
                 { label: "رقم البطاقة", value: detail.workerCardNumber || "—" },
                 { label: "كود مراقب الزوار", value: detail.employeeCode || "—" },
-                { label: "كود مراقب السكن", value: detail.housingCode || "—" },
+                { label: "كود مراقب السكن", value: nonHoused ? "غير مطلوب (غير مسكن)" : detail.housingCode || "—" },
                 {
                   label: "حالة الأكواد",
                   value:
@@ -831,7 +858,14 @@ export default function RequestsPage() {
                 { label: "المسمى", value: detail.jobTitle || "—" },
                 { label: "تاريخ الميلاد", value: detail.workerBirthDate ? formatDate(detail.workerBirthDate) : "—" },
                 { label: "مكان الميلاد", value: detail.workerBirthPlace || "—" },
-                { label: "السرير", value: detail.bedLabel ? `${detail.bedLabel} ${detail.roomName ? `· ${detail.roomName}` : ""}` : "—" },
+                {
+                  label: "السرير",
+                  value: nonHoused
+                    ? "غير مسكن"
+                    : detail.bedLabel
+                      ? `${detail.bedLabel} ${detail.roomName ? `· ${detail.roomName}` : ""}`
+                      : "—",
+                },
                 { label: "أنشئ بواسطة", value: detail.submittedBy || "—" },
                 { label: "تاريخ الإنشاء", value: formatDateTime(detail.createdAt) },
                 { label: "آخر مراجعة", value: detail.reviewedAt ? formatDateTime(detail.reviewedAt) : "—" },
@@ -864,7 +898,7 @@ export default function RequestsPage() {
               <h3 className="sub-title">مسار الاعتماد</h3>
               <div className="stage-stepper">
                 {(() => {
-                  const order = detail.requestType === "new_worker"
+                  const order = detail.requestType === "new_worker" && !nonHoused
                     ? ["department", "security", "visitor", "housing", "done"]
                     : ["department", "security", "visitor", "done"];
                   const currentIndex = detail.stage === "rejected" ? -1 : order.indexOf(detail.stage);
@@ -916,7 +950,8 @@ export default function RequestsPage() {
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
       </Modal>
 
       {/* -------------------------------- اعتماد -------------------------------- */}
@@ -988,7 +1023,11 @@ export default function RequestsPage() {
               <Field
                 label="كود مراقب الزوار"
                 required
-                hint="مطلوب عند مراقب الزوار قبل تمرير الطلب لمشرف السكن — ويُقارن لاحقاً بكود مراقب السكن"
+                hint={
+                  isNonHousedRequest(approveTarget)
+                    ? "مطلوب عند مراقب الزوار — العامل غير المسكن يكتمل طلبه بهذه المرحلة مباشرة دون مرحلة السكن"
+                    : "مطلوب عند مراقب الزوار قبل تمرير الطلب لمشرف السكن — ويُقارن لاحقاً بكود مراقب السكن"
+                }
               >
                 <TextInput value={employeeCode} onChange={(event) => setEmployeeCode(event.target.value)} placeholder="مثال: EMP-1024" />
               </Field>
@@ -1061,13 +1100,23 @@ export default function RequestsPage() {
           <Field label="نوع الطلب" required>
             <Select
               value={createDraft.requestType}
-              onChange={(event) => setCreateDraft({ ...createDraft, requestType: event.target.value, workerName: "", employeeCode: "", workerCardNumber: "", workerBirthDate: "", workerBirthPlace: "" })}
+              onChange={(event) => setCreateDraft({ ...EMPTY_CONTRACTOR_REQUEST, contractorId: createDraft.contractorId, requestType: event.target.value, reason: createDraft.reason })}
               options={[
                 { value: "new_worker", label: "إضافة عامل" },
                 { value: "remove_worker", label: "استبعاد عامل" },
               ]}
             />
           </Field>
+
+          {createDraft.requestType === "new_worker" && (
+            <Field label="خيار السكن" required hint="«غير مسكن» لا يستهلك شاغراً تعاقدياً ولا يحتاج اعتماد السكن">
+              <Select
+                value={createDraft.workerHousing}
+                onChange={(event) => setCreateDraft({ ...createDraft, workerHousing: event.target.value })}
+                options={WORKER_HOUSING_OPTIONS}
+              />
+            </Field>
+          )}
 
           {createDraft.requestType === "remove_worker" && (
             <Field label="اختر العامل من عمالة المتعهد" className="full">
@@ -1115,7 +1164,17 @@ export default function RequestsPage() {
             <TextArea rows={3} value={createDraft.reason} onChange={(event) => setCreateDraft({ ...createDraft, reason: event.target.value })} />
           </Field>
         </div>
-        {createDraft.requestType === "new_worker" && (
+        {createDraft.requestType === "new_worker" && createDraft.workerHousing === "غير مسكن" && (
+          <Alert tone="info">
+            العامل غير المسكن يُعتمد من الإدارة ثم الأمن ثم الزوار مباشرة دون مرحلة السكن، ولا يستهلك شاغراً تعاقدياً أو سريراً.
+          </Alert>
+        )}
+        {createDraft.requestType === "new_worker" && createDraft.workerHousing !== "غير مسكن" && selectedContractorNoQuota && (
+          <Alert tone="warning">
+            لا يوجد شاغر تعاقدي متبقٍ لهذا المتعهد — لن يُقبل طلب عامل مسكن حتى تتوفر سعة. يمكنك اختيار «غير مسكن» لإرسال الطلب دون شاغر.
+          </Alert>
+        )}
+        {createDraft.requestType === "new_worker" && createDraft.workerHousing !== "غير مسكن" && !selectedContractorNoQuota && (
           <Alert tone="info">
             يبدأ طلب الإضافة من الاعتماد الأمني ثم الزوار ثم السكن. يتطلب وجود سرير شاغر ضمن سعة المتعهد ومبانيه.
           </Alert>

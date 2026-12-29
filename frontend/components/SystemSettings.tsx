@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   Database,
@@ -15,17 +16,25 @@ import {
   Settings2,
   ShieldCheck,
   Smartphone,
+  Trash2,
   UserRound,
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { logoutAllDevices, saveSettings } from "@/lib/api";
+import { deleteEmergencyStage, getEmergencyState, logoutAllDevices, saveEmergencyStage, saveSettings } from "@/lib/api";
 import { clearCachedSnapshot, clearPinSkip, clearLocalPin, hasLocalPin, getConfig, normalizeBaseUrl, saveConfig, setLocalPin } from "@/lib/offlineStore";
-import { formatDateTime, formatNumber, timeAgo } from "@/lib/format";
+import { formatDate, formatDateTime, formatNumber, timeAgo } from "@/lib/format";
 import { routePath } from "@/lib/nav";
 import { can, roleLabel } from "@/lib/permissions";
 import { useApp } from "@/lib/store";
-import type { Settings } from "@/lib/types";
+import {
+  EMERGENCY_DESCRIPTIONS,
+  EMERGENCY_LABELS,
+  EMERGENCY_MODES,
+  todayIso,
+  writeEmergencyCache,
+} from "@/lib/emergency";
+import type { EmergencyHistoryItem, EmergencyMode, Settings } from "@/lib/types";
 import ThemePicker from "@/components/ThemePicker";
 import {
   flushSmsQueue,
@@ -44,6 +53,7 @@ import {
 import {
   Alert,
   Badge,
+  Divider,
   EmptyState,
   ErrorNote,
   Field,
@@ -139,6 +149,16 @@ export default function SystemSettings() {
   const [smsStatus, setSmsStatus] = useState("");
   const [smsQueued, setSmsQueued] = useState(0);
 
+  // وضع الطوارئ (v2.3)
+  const [emgHistory, setEmgHistory] = useState<EmergencyHistoryItem[]>([]);
+  const [emgMode, setEmgMode] = useState<EmergencyMode>(() => data?.emergency?.mode || "normal");
+  const [emgDate, setEmgDate] = useState(() => todayIso());
+  const [emgNotes, setEmgNotes] = useState("");
+  const [emgBusy, setEmgBusy] = useState(false);
+  const [emgNotice, setEmgNotice] = useState("");
+  const [emgError, setEmgError] = useState("");
+  const emgModeTouched = useRef(false);
+
   const canManage = can(user, "admin.settings");
   const readOnly = offline || !canManage;
 
@@ -146,6 +166,89 @@ export default function SystemSettings() {
     setDraft(toDraft(data?.settings));
     setDirty(false);
   }, [data?.settings]);
+
+  useEffect(() => {
+    const state = data?.emergency;
+    if (!state) return;
+    setEmgHistory(Array.isArray(state.history) ? state.history : []);
+    if (!emgModeTouched.current && state.mode) setEmgMode(state.mode);
+  }, [data?.emergency]);
+
+  const currentEmergency = data?.emergency;
+  const currentMode: EmergencyMode = currentEmergency?.mode || "normal";
+
+  function emergencyTone(mode: EmergencyMode): "good" | "warn" | "bad" | "info" {
+    if (mode === "normal") return "good";
+    if (mode === "yellow") return "warn";
+    return "bad";
+  }
+
+  async function applyEmergencyStage() {
+    if (readOnly) return;
+    if (!emgDate) {
+      setEmgError("يرجى تحديد تاريخ سريان المرحلة");
+      return;
+    }
+    setEmgBusy(true);
+    setEmgError("");
+    setEmgNotice("");
+    try {
+      const state = await saveEmergencyStage({ mode: emgMode, effectiveFrom: emgDate, notes: emgNotes.trim() });
+      writeEmergencyCache(state.history || [], state.updated_at ?? null);
+      setEmgHistory(state.history || []);
+      setEmgNotes("");
+      emgModeTouched.current = false;
+      if (state.mode) setEmgMode(state.mode);
+      setEmgNotice(`تم تطبيق «${EMERGENCY_LABELS[emgMode]}» اعتباراً من ${formatDate(emgDate)}`);
+      await reload();
+    } catch (err) {
+      setEmgError(err instanceof Error ? err.message : "تعذر حفظ مرحلة الطوارئ");
+    } finally {
+      setEmgBusy(false);
+    }
+  }
+
+  async function removeEmergencyStage(item: EmergencyHistoryItem) {
+    if (readOnly) return;
+    const key = item.id || item.effectiveFrom;
+    if (!key) return;
+    const label = item.modeLabel || EMERGENCY_LABELS[item.mode] || item.mode;
+    if (!window.confirm(`حذف مرحلة «${label}» بتاريخ ${item.effectiveFrom}؟`)) return;
+    setEmgBusy(true);
+    setEmgError("");
+    setEmgNotice("");
+    try {
+      const state = await deleteEmergencyStage(String(key));
+      writeEmergencyCache(state.history || [], state.updated_at ?? null);
+      setEmgHistory(state.history || []);
+      if (state.mode) setEmgMode(state.mode);
+      setEmgNotice("تم حذف مرحلة الطوارئ");
+      await reload();
+    } catch (err) {
+      setEmgError(err instanceof Error ? err.message : "تعذر حذف مرحلة الطوارئ");
+    } finally {
+      setEmgBusy(false);
+    }
+  }
+
+  async function refreshEmergencyAdmin() {
+    setEmgBusy(true);
+    setEmgError("");
+    setEmgNotice("");
+    try {
+      const state = await getEmergencyState();
+      writeEmergencyCache(state.history || [], state.updated_at ?? null);
+      setEmgHistory(state.history || []);
+      emgModeTouched.current = false;
+      if (state.mode) setEmgMode(state.mode);
+      setEmgNotice("تم تحديث حالة الطوارئ من الخادم");
+      await reload();
+    } catch (err) {
+      setEmgError(err instanceof Error ? err.message : "تعذر تحديث حالة الطوارئ");
+    } finally {
+      setEmgBusy(false);
+    }
+  }
 
   useEffect(() => {
     setServerUrl(getConfig().server_url || "");
@@ -509,6 +612,140 @@ export default function SystemSettings() {
               حسب صلاحياته. تصنيف المتعهد/المقاول يُضبط من صفحة المتعهدين.
             </p>
           </section>
+
+          <section className="form-panel emergency-admin">
+            <SectionTitle
+              title="وضع الطوارئ"
+              hint="مرحلة مركزية تسري من تاريخها وتُطبَّق تلقائياً على كل الأجهزة"
+              action={
+                <button type="button" className="secondary-btn" onClick={refreshEmergencyAdmin} disabled={emgBusy || offline}>
+                  <RefreshCw size={15} /> تحديث
+                </button>
+              }
+            />
+            <div className={`emergency-current emergency-current-${currentMode}`}>
+              <div className="emergency-current-head">
+                <Badge tone={emergencyTone(currentMode)} dot>
+                  {currentEmergency?.label || EMERGENCY_LABELS[currentMode]}
+                </Badge>
+                {currentEmergency?.effectiveFrom && (
+                  <small className="muted">سارية منذ: {formatDate(currentEmergency.effectiveFrom)}</small>
+                )}
+              </div>
+              <p className="muted small-text">
+                {currentEmergency?.description || EMERGENCY_DESCRIPTIONS[currentMode]}
+              </p>
+            </div>
+            <div className="form-grid">
+              <Field label="المرحلة" required>
+                <Select
+                  value={emgMode}
+                  onChange={(event) => {
+                    emgModeTouched.current = true;
+                    setEmgMode(event.target.value as EmergencyMode);
+                  }}
+                  options={EMERGENCY_MODES.map((mode) => ({ value: mode, label: EMERGENCY_LABELS[mode] }))}
+                  disabled={readOnly || emgBusy}
+                />
+              </Field>
+              <Field label="تاريخ السريان" required hint="إن وُجدت مرحلة بنفس اليوم فسيتم استبدالها">
+                <TextInput
+                  type="date"
+                  value={emgDate}
+                  onChange={(event) => setEmgDate(event.target.value)}
+                  disabled={readOnly || emgBusy}
+                  dir="ltr"
+                />
+              </Field>
+              <Field label="ملاحظات (اختياري)" className="full">
+                <TextInput
+                  value={emgNotes}
+                  onChange={(event) => setEmgNotes(event.target.value)}
+                  disabled={readOnly || emgBusy}
+                  placeholder="سبب إعلان المرحلة أو أي تعليمات"
+                />
+              </Field>
+            </div>
+            <p className="muted small-text">{EMERGENCY_DESCRIPTIONS[emgMode]}</p>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={applyEmergencyStage}
+                disabled={readOnly || emgBusy || !emgDate}
+              >
+                <AlertTriangle size={16} /> {emgBusy ? "جارٍ التطبيق..." : "تطبيق المرحلة على النظام"}
+              </button>
+            </div>
+            {emgNotice && <Alert tone="success">{emgNotice}</Alert>}
+            {emgError && <Alert tone="danger">{emgError}</Alert>}
+
+            <Divider label={`سجل المراحل (${formatNumber(emgHistory.length)})`} />
+            {!emgHistory.length && (
+              <EmptyState title="لا توجد مراحل مسجلة" hint="النظام يعمل حالياً على الوضع الطبيعي" />
+            )}
+            {!!emgHistory.length && (
+              <div className="table-card compact-table">
+                <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>المرحلة</th>
+                      <th>تاريخ السريان</th>
+                      <th>الحالة</th>
+                      <th>ملاحظات</th>
+                      <th>بواسطة</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {emgHistory.map((item) => {
+                      const key = item.id || item.effectiveFrom;
+                      const actor = item.updatedByName || item.createdByName || "—";
+                      const stamp = item.updatedAt || item.createdAt;
+                      return (
+                        <tr key={String(key)}>
+                          <td>
+                            <Badge tone={emergencyTone(item.mode)}>{item.modeLabel || EMERGENCY_LABELS[item.mode]}</Badge>
+                          </td>
+                          <td dir="ltr">{item.effectiveFrom}</td>
+                          <td>
+                            {item.isCurrent ? (
+                              <Badge tone="good">سارية اليوم</Badge>
+                            ) : item.isFuture ? (
+                              <Badge tone="info">مجدولة</Badge>
+                            ) : (
+                              <Badge tone="muted">منتهية</Badge>
+                            )}
+                          </td>
+                          <td>{item.notes || "—"}</td>
+                          <td>
+                            <small className="muted">
+                              {actor}
+                              {stamp ? ` · ${formatDate(stamp)}` : ""}
+                            </small>
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className="icon-plain danger"
+                              title="حذف المرحلة"
+                              aria-label="حذف المرحلة"
+                              onClick={() => removeEmergencyStage(item)}
+                              disabled={readOnly || emgBusy}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                </div>
+              </div>
+            )}
+          </section>
             </>
           )}
 
@@ -576,7 +813,7 @@ export default function SystemSettings() {
               <li>
                 <ShieldCheck size={16} />
                 <span>الإصدار</span>
-                <Badge tone="muted">v{data.meta?.version || "2.2.3"}</Badge>
+                <Badge tone="muted">v{data.meta?.version || "2.3.0"}</Badge>
               </li>
               <li>
                 <RefreshCw size={16} />

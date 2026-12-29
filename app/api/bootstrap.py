@@ -10,9 +10,17 @@ from app.core.permissions import PERMISSION_IDS, PERMISSION_LABELS, effective_pe
 from app.core.portals import contractor_portal_key, portal_enabled
 from app.core.state import counts, store
 from app.services.admin import contractor_portal
+from app.services.attendance import ATTENDANCE_STATUSES
 from app.services.common import clean_str, is_staff, now_iso, notifications_for
 from app.services.contractor_requests import pending_counts, request_payload
-from app.services.housing import buildings_tree, contractor_by_id, contractor_payload, resident_payload
+from app.services.emergency import EMERGENCY_MODES, emergency_state
+from app.services.housing import (
+    buildings_tree,
+    contractor_by_id,
+    contractor_payload,
+    resident_payload,
+    residents_for_contractor,
+)
 
 from app.core.housing_scope import scoped_data
 
@@ -80,8 +88,17 @@ def _contractor_bootstrap(data: dict[str, Any], user: dict[str, Any]) -> dict[st
                 "department": clean_str(account.get("department")),
             }
         )
+    # سجلات التحضير الخاصة بعمال هذا المتعهد فقط (وإن أُغلقت البوابة لا تُرسل).
+    contractor_resident_ids = {
+        str(r.get("id"))
+        for r in (residents_for_contractor(data, user.get("contractorId")) if portal else [])
+    }
+    attendance_records = [
+        record for record in data.get("attendanceRecords", [])
+        if str(record.get("residentId") or "") in contractor_resident_ids
+    ] if portal else []
     return {
-        "schemaVersion": data.get("schemaVersion", 3),
+        "schemaVersion": data.get("schemaVersion", 4),
         "generatedAt": now_iso(),
         "user": public_user(user, data.get("roles", [])),
         "settings": data.get("settings", {}),
@@ -90,6 +107,11 @@ def _contractor_bootstrap(data: dict[str, Any], user: dict[str, Any]) -> dict[st
         "portalClosed": not portal_open,
         "smsContacts": sms_contacts,
         "notifications": notifications_for(data, user, data.get("roles", [])),
+        "attendanceRecords": attendance_records,
+        "attendanceStatuses": list(ATTENDANCE_STATUSES),
+        "emergencyStages": data.get("emergencyStages", []),
+        "emergencyModes": list(EMERGENCY_MODES),
+        "emergency": emergency_state(data),
         "meta": {
             "mode": store.mode,
             "serverTime": now_iso(),
@@ -117,7 +139,7 @@ def bootstrap(user: dict[str, Any] = Depends(get_current_user)):
     contractor_requests = [request_payload(data, r) for r in data.get("contractorRequests", [])]
 
     payload: dict[str, Any] = {
-        "schemaVersion": data.get("schemaVersion", 3),
+        "schemaVersion": data.get("schemaVersion", 4),
         "generatedAt": now_iso(),
         "user": public_user(user, roles),
         "buildings": data.get("buildings", []),
@@ -131,6 +153,11 @@ def bootstrap(user: dict[str, Any] = Depends(get_current_user)):
         "contractorRequests": contractor_requests,
         "roles": roles,
         "rotations": data.get("rotations", []),
+        "attendanceRecords": data.get("attendanceRecords", []),
+        "attendanceStatuses": list(ATTENDANCE_STATUSES),
+        "emergencyStages": data.get("emergencyStages", []),
+        "emergencyModes": list(EMERGENCY_MODES),
+        "emergency": emergency_state(data),
         "settings": data.get("settings", {}),
         "permissions": _permission_catalog(),
         "notifications": notifications_for(data, user, roles),
@@ -166,7 +193,7 @@ def version(user: dict[str, Any] = Depends(get_current_user)):
         version_counts, version_pending = _contractor_meta(portal)
     return {
         "version": settings.app_version,
-        "schemaVersion": data.get("schemaVersion", 3),
+        "schemaVersion": data.get("schemaVersion", 4),
         "serverTime": now_iso(),
         "counts": version_counts,
         "pendingCounts": version_pending,

@@ -13,6 +13,7 @@ from app.services.common import (
     now_iso,
     parse_date,
 )
+from app.services.emergency import ensure_emergency_allows
 from app.services.housing import (
     assign_bed,
     contractor_by_id,
@@ -23,6 +24,37 @@ from app.services.housing import (
     residents_for_contractor,
     room_by_id,
 )
+
+
+WORKER_HOUSING_VALUES = ("مسكن", "غير مسكن")
+DEFAULT_WORKER_HOUSING = "مسكن"
+
+
+def normalize_worker_housing(value: Any, default: str = DEFAULT_WORKER_HOUSING) -> str:
+    """توحيد خيار السكن في طلب العامل: «مسكن» أو «غير مسكن»."""
+    text = " ".join(clean_str(value).split())
+    if not text:
+        return default
+    key = text.casefold()
+    if key in {"مسكن", "ساكن", "مسكّن", "housed"}:
+        return "مسكن"
+    if key in {
+        "غير مسكن", "غيرمسكن", "غير مسكّن", "بدون سكن", "بدون إسكان", "غير ساكن",
+        "non-housed", "nonhoused", "unhoused", "not housed",
+    }:
+        return "غير مسكن"
+    raise ServiceError("خيار السكن يجب أن يكون: مسكن أو غير مسكن")
+
+
+def worker_housing(request: dict[str, Any]) -> str:
+    try:
+        return normalize_worker_housing(request.get("workerHousing"))
+    except ServiceError:
+        return DEFAULT_WORKER_HOUSING
+
+
+def is_non_housed_request(request: dict[str, Any]) -> bool:
+    return worker_housing(request) == "غير مسكن"
 
 
 STAGE_LABELS = {
@@ -99,6 +131,11 @@ def request_payload(data: dict[str, Any], request: dict[str, Any]) -> dict[str, 
     item["isAdd"] = request.get("requestType") == "new_worker"
     item["isPending"] = request.get("stage") not in {"done", "rejected"}
     item["typeLabel"] = "إضافة عامل" if item["isAdd"] else "استبعاد عامل"
+    housing = worker_housing(request) if item["isAdd"] else ""
+    item["workerHousing"] = housing
+    item["housingLabel"] = housing
+    item["isHoused"] = housing == "مسكن"
+    item["isNonHoused"] = housing == "غير مسكن"
     item["workerAge"] = age_on(request.get("workerBirthDate"))
     bed = None
     if request.get("bedId"):
@@ -204,6 +241,16 @@ def create_request(
     birth_place = clean_str(payload.get("workerBirthPlace"))
     reason = clean_str(payload.get("reason"))
     target_resident_id: str | None = None
+    housing_choice = DEFAULT_WORKER_HOUSING
+    if request_type == "new_worker":
+        raw_housing = payload.get("workerHousing")
+        if raw_housing in (None, ""):
+            raw_housing = payload.get("housingLabel")
+        housing_choice = normalize_worker_housing(raw_housing)
+        # وضع الطوارئ: أحمر يوقف كل طلبات الإضافة؛ برتقالي يسمح بغير المسكن فقط.
+        ensure_emergency_allows(data, "contractor_new_worker", worker_housing=housing_choice)
+    else:
+        ensure_emergency_allows(data, "contractor_remove_worker")
 
     if request_type == "new_worker":
         if not card:
@@ -228,7 +275,8 @@ def create_request(
                 and normalize_card(existing.get("workerCardNumber")) == card
             ):
                 raise ServiceError("يوجد طلب إضافة قيد الاعتماد لنفس رقم البطاقة مسبقاً", 409)
-        if contractor_free(data, contractor_id) <= 0:
+        # العامل غير المسكن لا يحتاج سريراً ولا يُستهلك من حصة الأسرّة.
+        if housing_choice != "غير مسكن" and contractor_free(data, contractor_id) <= 0:
             raise ServiceError(f"لا يوجد سرير متاح لدى المتعهد ({contractor.get('name')})", 409)
         stage = "department"
     else:
@@ -266,6 +314,7 @@ def create_request(
         "workerCardNumber": clean_str(payload.get("workerCardNumber")),
         "workerBirthDate": birth_date or None,
         "workerBirthPlace": birth_place,
+        "workerHousing": housing_choice,
         "buildingId": None,
         "bedId": None,
         # يُثبّت على سجل المقيم المستهدف عند إنشاء طلب الاستبعاد.
@@ -341,8 +390,20 @@ def update_request(
     birth_place = clean_str(payload.get("workerBirthPlace")) or clean_str(request.get("workerBirthPlace"))
     reason = clean_str(payload.get("reason"))
     target_resident_id = clean_str(request.get("targetResidentId")) or None
+    current_housing = worker_housing(request)
+    housing_choice = current_housing
+    if request_type == "new_worker":
+        raw_housing = payload.get("workerHousing")
+        if raw_housing in (None, ""):
+            raw_housing = payload.get("housingLabel")
+        housing_choice = normalize_worker_housing(raw_housing, default=current_housing)
 
     if request_type == "new_worker":
+        if housing_choice != current_housing and housing_choice != "غير مسكن":
+            # التحويل من «غير مسكن» إلى «مسكن» يتطلب سريراً متاحاً ووضع طوارئ يسمح.
+            ensure_emergency_allows(data, "contractor_new_worker", worker_housing=housing_choice)
+            if contractor_free(data, contractor_id) <= 0:
+                raise ServiceError(f"لا يوجد سرير متاح لدى المتعهد ({contractor.get('name')})", 409)
         if not card:
             raise ServiceError("يرجى إدخال رقم البطاقة")
         if not parse_date(birth_date):
@@ -404,6 +465,8 @@ def update_request(
         "previousExclusions": previous_exclusions,
         "updatedAt": now_iso(),
     })
+    if request_type == "new_worker":
+        request["workerHousing"] = housing_choice
     request.setdefault("history", []).append({
         "at": now_iso(),
         "action": "updated",
@@ -427,24 +490,30 @@ def _execute_add(
     contractor = contractor_by_id(data, request.get("contractorId"))
     if not contractor:
         raise ServiceError("المتعهد/المقاول غير موجود", 404)
-    if contractor_free(data, contractor.get("id")) <= 0:
-        raise ServiceError("لا يوجد فراغ في السكن التابع للمتعهد", 409)
-    free = free_beds_for_contractor(data, contractor.get("id"))
-    if not free:
-        raise ServiceError("لا يوجد سرير فعلي متاح في مباني المتعهد", 409)
-    if bed_id:
-        picked = [b for b in free if str(b.get("id")) == str(bed_id)]
-        if not picked:
-            raise ServiceError("السرير المحدد غير متاح لدى هذا المتعهد", 409)
-        bed = picked[0]
-    else:
-        bed = free[0]
-    room = room_by_id(data, bed.get("roomId"))
-    if not room:
-        raise ServiceError("الغرفة المرتبطة بالسرير غير موجودة", 409)
     employee_code = clean_str(request.get("employeeCode"))
     if not employee_code:
         raise ServiceError("يرجى إدخال كود الموظف قبل الاعتماد النهائي")
+    non_housed = is_non_housed_request(request)
+    bed: dict[str, Any] = {}
+    room: dict[str, Any] = {}
+    if not non_housed:
+        # التسكين الفعلي على سرير متوقف في المرحلة الحمراء.
+        ensure_emergency_allows(data, "bed_assign")
+        if contractor_free(data, contractor.get("id")) <= 0:
+            raise ServiceError("لا يوجد فراغ في السكن التابع للمتعهد", 409)
+        free = free_beds_for_contractor(data, contractor.get("id"))
+        if not free:
+            raise ServiceError("لا يوجد سرير فعلي متاح في مباني المتعهد", 409)
+        if bed_id:
+            picked = [b for b in free if str(b.get("id")) == str(bed_id)]
+            if not picked:
+                raise ServiceError("السرير المحدد غير متاح لدى هذا المتعهد", 409)
+            bed = picked[0]
+        else:
+            bed = free[0]
+        room = room_by_id(data, bed.get("roomId"))
+        if not room:
+            raise ServiceError("الغرفة المرتبطة بالسرير غير موجودة", 409)
     resident = {
         "id": new_id("u"),
         "employeeCode": employee_code,
@@ -456,12 +525,12 @@ def _execute_add(
         "department": "متعهدون ومقاولون",
         "shift": "نهاري",
         "rotation": "",
-        "serviceType": "سكن",
-        "baseStatus": "متواجد",
+        "serviceType": "بدون إسكان" if non_housed else "سكن",
+        "baseStatus": "غير مسكن" if non_housed else "متواجد",
         "manualStatus": None,
-        "buildingId": room.get("buildingId"),
-        "roomId": room.get("id"),
-        "bedId": bed.get("id"),
+        "buildingId": None if non_housed else room.get("buildingId"),
+        "roomId": None if non_housed else room.get("id"),
+        "bedId": None if non_housed else bed.get("id"),
         "checkInDate": now_iso(),
         "leaveUntil": None,
         "phone": "",
@@ -480,14 +549,22 @@ def _execute_add(
         "updatedAt": now_iso(),
     }
     data.setdefault("residents", []).insert(0, resident)
-    request["bedId"] = bed.get("id")
-    request["buildingId"] = room.get("buildingId")
+    request["bedId"] = None if non_housed else bed.get("id")
+    request["buildingId"] = None if non_housed else room.get("buildingId")
     request["targetResidentId"] = resident.get("id")
-    _upsert_registered_worker(data, request, status="assigned", building_id=room.get("buildingId"), room_id=room.get("id"), bed_id=bed.get("id"))
-    add_audit(
-        data, actor, "contractor_worker_housed", "resident", resident["id"],
-        {"worker": resident["name"], "bed": bed.get("label"), "contractor": contractor.get("name")},
-    )
+    if non_housed:
+        # العامل غير المسكن يُسجَّل بلا سرير ويكتمل عند اعتماد مراقب الزوار.
+        _upsert_registered_worker(data, request, status="registered")
+        add_audit(
+            data, actor, "contractor_worker_registered", "resident", resident["id"],
+            {"worker": resident["name"], "contractor": contractor.get("name"), "housing": "غير مسكن"},
+        )
+    else:
+        _upsert_registered_worker(data, request, status="assigned", building_id=room.get("buildingId"), room_id=room.get("id"), bed_id=bed.get("id"))
+        add_audit(
+            data, actor, "contractor_worker_housed", "resident", resident["id"],
+            {"worker": resident["name"], "bed": bed.get("label"), "contractor": contractor.get("name")},
+        )
 
 
 def _execute_remove(data: dict[str, Any], request: dict[str, Any], actor: dict[str, Any] | None) -> None:
@@ -764,6 +841,7 @@ def approve_request(
     if request.get("stage") != stage:
         raise ServiceError(f"الطلب ليس بانتظار {STAGE_LABELS.get(stage)}", 409)
     is_add = request.get("requestType") == "new_worker"
+    non_housed = is_add and is_non_housed_request(request)
     actor_name = clean_str(actor.get("name")) or STAGE_LABELS.get(stage, "")
 
     if stage == "visitor" and is_add:
@@ -777,33 +855,39 @@ def approve_request(
         if max_age and age is not None and age > max_age:
             raise ServiceError(f"لا يسمح بإضافة موظف أكبر من {max_age} عاماً", 409)
         request["employeeCode"] = code
+        if non_housed:
+            # غير المسكن لا يمر على مراقب السكن: يُسجَّل فور اعتماد مراقب الزوار.
+            _execute_add(data, request, actor)
 
     if stage == "housing" and is_add:
-        # مشرف السكن يحدد الغرفة والسرير بنفسه من أسرّة المتعهد المتاحة.
-        bed_id_clean = clean_str(bed_id) or clean_str(request.get("bedId"))
-        if not bed_id_clean:
-            raise ServiceError("يرجى تحديد السرير المتاح قبل الاعتماد")
-        # كود مراقب السكن مطلوب عند اعتماد السكن، ويُقارن بكود مراقب الزوار.
-        monitor_code = clean_str(housing_code) or clean_str(request.get("housingCode"))
-        if not monitor_code:
-            raise ServiceError("يرجى إدخال كود مراقب السكن قبل اعتماد السكن", 409)
-        _execute_add(data, request, actor, bed_id=bed_id_clean)
-        request["housingCode"] = monitor_code
-        visitor_code = clean_str(request.get("employeeCode"))
-        if visitor_code:
-            if monitor_code:
-                verdict = "الأكواد مطابقة" if visitor_code == monitor_code else "الأكواد مختلفة"
-                codes_note = (
-                    f"ملاحظة الأكواد: {verdict} "
-                    f"(كود مراقب الزوار: {visitor_code} — كود مراقب السكن: {monitor_code})"
-                )
-            else:
-                codes_note = (
-                    f"ملاحظة الأكواد: كود مراقب الزوار: {visitor_code} — "
-                    "كود مراقب السكن: لم يُدخل"
-                )
-            prepared = clean_str(notes)
-            notes = f"{prepared} · {codes_note}".strip(" ·")
+        if non_housed:
+            _execute_add(data, request, actor)
+        else:
+            # مشرف السكن يحدد الغرفة والسرير بنفسه من أسرّة المتعهد المتاحة.
+            bed_id_clean = clean_str(bed_id) or clean_str(request.get("bedId"))
+            if not bed_id_clean:
+                raise ServiceError("يرجى تحديد السرير المتاح قبل الاعتماد")
+            # كود مراقب السكن مطلوب عند اعتماد السكن، ويُقارن بكود مراقب الزوار.
+            monitor_code = clean_str(housing_code) or clean_str(request.get("housingCode"))
+            if not monitor_code:
+                raise ServiceError("يرجى إدخال كود مراقب السكن قبل اعتماد السكن", 409)
+            _execute_add(data, request, actor, bed_id=bed_id_clean)
+            request["housingCode"] = monitor_code
+            visitor_code = clean_str(request.get("employeeCode"))
+            if visitor_code:
+                if monitor_code:
+                    verdict = "الأكواد مطابقة" if visitor_code == monitor_code else "الأكواد مختلفة"
+                    codes_note = (
+                        f"ملاحظة الأكواد: {verdict} "
+                        f"(كود مراقب الزوار: {visitor_code} — كود مراقب السكن: {monitor_code})"
+                    )
+                else:
+                    codes_note = (
+                        f"ملاحظة الأكواد: كود مراقب الزوار: {visitor_code} — "
+                        "كود مراقب السكن: لم يُدخل"
+                    )
+                prepared = clean_str(notes)
+                notes = f"{prepared} · {codes_note}".strip(" ·")
     elif stage == "visitor" and not is_add:
         _execute_remove(data, request, actor)
 
@@ -815,7 +899,7 @@ def approve_request(
         request["stage"] = "visitor"
     elif stage == "visitor":
         request["visitorApprover"] = actor_name
-        request["stage"] = "housing" if is_add else "done"
+        request["stage"] = "done" if (not is_add or non_housed) else "housing"
     else:
         request["housingApprover"] = actor_name
         request["stage"] = "done"
@@ -973,6 +1057,9 @@ def sync_direct_assignment(data: dict[str, Any], resident: dict[str, Any], actor
     closed = 0
     for request in data.get("contractorRequests", []):
         if request.get("stage") in {"done", "rejected"} or request.get("requestType") != "new_worker":
+            continue
+        # طلبات غير المسكن لا ترتبط بتسكين سرير فلا تُغلق بالتسكين المباشر.
+        if is_non_housed_request(request):
             continue
         request_card = normalize_card(request.get("workerCardNumber"))
         request_name = clean_str(request.get("workerName"))

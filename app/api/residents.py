@@ -55,6 +55,7 @@ def _matches(resident: dict[str, Any], data: dict[str, Any], query: str) -> bool
             resident.get("department"),
             resident.get("jobTitle"),
             resident.get("birthPlace"),
+            resident.get("originalHousing"),
             building.get("name"),
             room.get("name"),
             bed.get("label"),
@@ -153,7 +154,7 @@ def export_residents(user: dict[str, Any] = Depends(require_any_permission("resi
         "الرقم الوظيفي", "رقم البطاقة", "الاسم", "المسمى الوظيفي", "الشركة/المتعهد",
         "الإدارة", "نوع الخدمة", "نوع الدوام", "تصنيف النقل", "الجنس",
         "الحالة", "حالة الدوام", "الموقع",
-        "تاريخ الميلاد", "مكان الميلاد", "الجوال", "مسكن",
+        "تاريخ الميلاد", "مكان الميلاد", "السكن الأصلي", "الجوال", "مسكن",
     ]
     rows = [
         [
@@ -162,7 +163,7 @@ def export_residents(user: dict[str, Any] = Depends(require_any_permission("resi
             item.get("serviceType"), item.get("shift"), item.get("transportType"),
             item.get("gender"), item.get("attendanceStatus"),
             item.get("dutyStatus"), item.get("location"), date_only(item.get("birthDate")),
-            item.get("birthPlace"), item.get("phone"), "نعم" if item.get("isAssigned") else "لا",
+            item.get("birthPlace"), item.get("originalHousing"), item.get("phone"), "نعم" if item.get("isAssigned") else "لا",
         ]
         for item in (resident_payload(data, r) for r in data.get("residents", []))
     ]
@@ -178,11 +179,11 @@ def export_residents(user: dict[str, Any] = Depends(require_any_permission("resi
 def import_template(user: dict[str, Any] = Depends(require_permission("residents.import"))):
     headers = [
         "employeeCode", "name", "jobTitle", "company", "department", "serviceType",
-        "phone", "gender", "cardNumber", "birthDate", "birthPlace", "buildingId",
+        "phone", "gender", "cardNumber", "birthDate", "birthPlace", "originalHousing", "buildingId",
         "roomId", "bedId",
     ]
     sample = [
-        ["10001", "محمد أحمد", "فني", "شركة المثال", "الصيانة", "سكن", "0500000000", "ذكر", "1234567890", "1990-01-01", "الرياض", "", "", ""],
+        ["10001", "محمد أحمد", "فني", "شركة المثال", "الصيانة", "سكن", "0500000000", "ذكر", "1234567890", "1990-01-01", "الرياض", "الحديدة", "", "", ""],
     ]
     return Response(
         content=build_csv(headers, sample),

@@ -756,3 +756,97 @@ a.workflow-step:hover{border-color:#bcd4f7;background:#f5f9ff}
 @media(max-width:640px){.settings-tabs button{padding:8px 10px;font-size:11.5px}}
 
 .row-highlight{background:var(--primary-soft)!important;box-shadow:inset 3px 0 0 var(--primary)}
+
+/* ===== الإصدار 2.3: شريط وضع الطوارئ ===== */
+.emergency-banner{display:flex;align-items:flex-start;gap:10px;padding:11px 14px;margin-bottom:16px;border:1px solid transparent;border-radius:13px;font-size:12.5px;line-height:1.7}
+.emergency-banner>svg{flex-shrink:0;margin-top:2px}
+.emergency-banner>div{display:grid;gap:2px;min-width:0}
+.emergency-banner strong{font-size:13.5px}
+.emergency-banner span{opacity:.92}
+.emergency-yellow{background:#fff8e1;border-color:#f2dd9a;color:#7a5a00}
+.emergency-orange{background:#fff1e2;border-color:#f5c998;color:#9a4a00}
+.emergency-red{background:#ffe9ec;border-color:#f3b6bf;color:#a01f33}
+
+/* ===== الإصدار 2.3: إدارة وضع الطوارئ ===== */
+.emergency-admin .emergency-current{display:grid;gap:6px;padding:12px 14px;margin:4px 0 14px;border:1px solid var(--line);border-radius:13px;background:#fafbfd}
+.emergency-current-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.emergency-admin .emergency-current p{margin:0}
+.emergency-current-yellow{background:#fff8e1!important;border-color:#f2dd9a!important}
+.emergency-current-orange{background:#fff1e2!important;border-color:#f5c998!important}
+.emergency-current-red{background:#ffe9ec!important;border-color:#f3b6bf!important}
+
+/* ===== الإصدار 2.3: صفحة التحضير اليومي ===== */
+.attendance-date-panel{padding:14px 16px}
+.attendance-date-row{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.attendance-date-control{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.attendance-date-control .ui-input{width:170px}
+.attendance-date-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:4px}
+.attendance-save-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 15px;margin-bottom:16px;border:1px solid #f2dd9a;border-radius:13px;background:#fff8e6;color:#7a5a00;font-size:12.5px;font-weight:700;position:sticky;bottom:10px;z-index:12;box-shadow:0 10px 26px rgba(20,35,55,.12)}
+.attendance-save-bar .row-actions{align-items:center;flex-wrap:wrap}
+.attendance-table td{vertical-align:middle}
+.attendance-table .attendance-status-select{min-width:116px;min-height:36px;padding:7px 10px;font-size:12.5px}
+.attendance-table .attendance-note-input{min-width:165px;min-height:36px;padding:7px 10px;font-size:12.5px}
+.attendance-table tr.row-dirty{background:#fffaf0}
+.attendance-table tr.row-dirty td:first-child{box-shadow:inset 3px 0 0 #e6a700}
+.attendance-report-head{margin-bottom:14px}
+.attendance-report-summary{display:flex;align-items:baseline;gap:5px;flex-wrap:wrap;font-size:13px;color:#3c4a5a}
+.attendance-report-summary strong{font-size:17px;color:var(--primary)}
+.attendance-report-legend{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:11px;border-top:1px dashed var(--line)}
+.attendance-report-filters{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;align-items:end;margin-top:12px;padding-top:12px;border-top:1px dashed var(--line)}
+.attendance-report-filters .field{min-width:0}
+.attendance-reset-filters{align-self:end;height:38px;justify-content:center}
+.attendance-report-list{display:grid;gap:12px;margin-bottom:18px}
+.attendance-company-card{border:1px solid var(--line);border-radius:16px;background:#fff;box-shadow:0 4px 16px rgba(20,35,55,.04)}
+.attendance-company-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;width:100%;padding:13px 15px;background:#fafbfd;color:var(--text);text-align:right}
+.attendance-company-head:hover{background:var(--primary-soft)}
+.attendance-company-chevron{display:inline-grid;place-items:center;color:#7b8898;transition:transform .18s;flex-shrink:0}
+.attendance-company-chevron.open{transform:rotate(180deg)}
+.attendance-company-title{display:flex;align-items:center;gap:8px;flex:1;min-width:0;flex-wrap:wrap;font-size:13.5px}
+.attendance-company-title svg{color:var(--primary);flex-shrink:0}
+.attendance-company-stats{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.attendance-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}
+.attendance-chip.status-chip-good{background:#eaf9f2;color:#0d8d61}
+.attendance-chip.status-chip-warn{background:#fff6df;color:#a26900}
+.attendance-chip.status-chip-bad{background:#fff0f2;color:#c02b41}
+.attendance-chip.status-chip-muted{background:#f2f4f7;color:#667585}
+.attendance-company-body{border-top:1px solid var(--line);background:#fff}
+.attendance-locations-table{min-width:560px}
+.attendance-locations-table td{vertical-align:middle}
+.attendance-location-cell{display:inline-flex;align-items:center;gap:6px;line-height:1.6}
+.attendance-location-cell svg{color:var(--primary);flex-shrink:0}
+.attendance-dept-block{border-top:1px solid var(--line)}
+.attendance-dept-block:first-child{border-top:0}
+.attendance-dept-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:11px 15px;background:#f6f9fd}
+.attendance-dept-title{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:13px}
+.attendance-dept-title svg{color:var(--primary);flex-shrink:0}
+.attendance-workers-row td{padding:8px 15px 12px;background:#fcfdff}
+.attendance-worker-list{display:flex;flex-wrap:wrap;gap:6px}
+.attendance-worker{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--line);border-radius:999px;background:#fff;font-size:12px}
+.attendance-worker-name{font-weight:700;color:#28384a}
+.attendance-summary-card{margin-bottom:14px;overflow:hidden}
+.attendance-summary-table{min-width:980px}
+.attendance-summary-table th,.attendance-summary-table td{text-align:center;white-space:nowrap}
+.attendance-summary-table th:nth-child(1),.attendance-summary-table td:nth-child(1),.attendance-summary-table th:nth-child(2),.attendance-summary-table td:nth-child(2){text-align:right;white-space:normal}
+.attendance-summary-company td{background:#f4f8fe;font-weight:700;color:#1c3552}
+.attendance-summary-table tfoot td{background:#eef5ff;border-top:2px solid var(--primary);font-weight:700}
+.attendance-company-head{padding:11px 13px}
+.attendance-company-toggle{display:flex;align-items:center;gap:12px;flex:1;min-width:0;flex-wrap:wrap;padding:2px 0;background:transparent;border:0;color:var(--text);text-align:right;cursor:pointer}
+.attendance-company-toggle .attendance-company-title{flex:1}
+.attendance-export-btn{padding:5px 10px!important;font-size:11.5px!important;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.attendance-worker-table{width:100%;min-width:780px;border-collapse:collapse;font-size:12px}
+.attendance-worker-table th{padding:8px 10px;background:#f1f5fa;color:#4a5a6d;font-size:11px;font-weight:700;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+.attendance-worker-table td{padding:8px 10px;border-bottom:1px solid #edf1f6;text-align:right;vertical-align:middle;white-space:nowrap}
+.attendance-worker-table tbody tr:nth-child(even) td{background:#fafcff}
+.attendance-worker-table td:first-child strong{color:#28384a}
+.attendance-duty-cell{display:inline-flex;align-items:center;gap:6px}
+.attendance-worker-row td:first-child{white-space:normal;min-width:190px}
+@media(max-width:760px){
+  .attendance-save-bar{bottom:78px}
+}
+@media(max-width:640px){
+  .attendance-date-row{align-items:stretch}
+  .attendance-date-control{width:100%}
+  .attendance-date-control .ui-input{flex:1;width:auto;min-width:0}
+  .attendance-company-head{align-items:flex-start}
+  .attendance-company-stats{width:100%}
+}
