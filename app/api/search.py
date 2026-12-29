@@ -106,7 +106,7 @@ def global_search(
                 "id": u.get("id"),
                 "title": u.get("name"),
                 "subtitle": clean_str(u.get("username")),
-                "href": f"/admin?tab=users&highlight={u.get('id')}",
+                "href": f"/users?highlight={u.get('id')}",
             }
             for u in data.get("users", [])
             if needle in clean_str(u.get("name")).lower() or needle in clean_str(u.get("username")).lower()

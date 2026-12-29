@@ -63,8 +63,8 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/contractors", label: "المتعهدون", icon: Handshake, any: ["contractors.manage", "contractors.view", "housing.view"], portal: "contractors" },
   { href: "/guests", label: "بوابة الزوار", icon: UserRound, any: ["guests.view", "guests.manage"], portal: "guests" },
   { href: "/reports", label: "التقارير والتحليلات", icon: ChartColumn, permission: "reports.view" },
-  { href: "/admin", label: "إدارة النظام", icon: Settings, any: ["admin.users", "admin.settings", "admin.backup"] },
-  { href: "/admin?tab=users", label: "المستخدمون", icon: UsersRound, permission: "admin.users" },
+  { href: "/admin", label: "إدارة النظام", icon: Settings, any: ["admin.settings", "admin.backup", "audit.view"] },
+  { href: "/users", label: "المستخدمون", icon: UsersRound, permission: "admin.users" },
   { href: "/about", label: "الدليل", icon: BookOpen },
 ];
 
@@ -149,35 +149,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     setSearchOpen(false);
   }, [pathname]);
 
-  // عنوان الصفحة الحالي بما فيه التبويب الفرعي (?tab=) لمزامنة تمييز عناصر القائمة.
-  const [locationSearch, setLocationSearch] = useState("");
-  useEffect(() => {
-    const sync = () => setLocationSearch(window.location.search);
-    sync();
-    window.addEventListener("popstate", sync);
-    window.addEventListener("hs:locationchange", sync);
-    return () => {
-      window.removeEventListener("popstate", sync);
-      window.removeEventListener("hs:locationchange", sync);
-    };
-  }, [pathname]);
-  const locationParams = useMemo(
-    () => new URLSearchParams(locationSearch.startsWith("?") ? locationSearch : `?${locationSearch}`),
-    [locationSearch],
-  );
-  const navActive = (href: string) => {
-    const [base, query] = href.split("?");
-    const pathMatch = pathname === base || pathname === `${base}/` || pathname.startsWith(`${base}/`);
-    if (!pathMatch) return false;
-    if (!query) {
-      // العنصر العام لا يُعتبر نشطاً إذا كان الرابط داخل تبويب فرعي محدد.
-      if (base === "/admin" && locationParams.get("tab")) return false;
-      return true;
-    }
-    const wanted = new URLSearchParams(query);
-    for (const [key, value] of wanted) if (locationParams.get(key) !== value) return false;
-    return true;
-  };
+  const navActive = (href: string) =>
+    pathname === href || pathname === `${href}/` || pathname.startsWith(`${href}/`);
 
   // ساعة الهيدر — دقة الدقيقة وتتحدّث كل 10 ثوانٍ فقط للحفاظ على خفة الواجهة.
   useEffect(() => {
