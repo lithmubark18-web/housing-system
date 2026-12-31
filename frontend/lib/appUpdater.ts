@@ -9,7 +9,8 @@
    --------------------------------------------------------------------------- */
 import { isNativePlatform, nativeRequest, backendBaseUrl } from "./offlineStore";
 
-type BundleManifest = { version?: string; url?: string; checksum?: string; sessionKey?: string };
+type BundleManifest = { version?: string; url?: string; checksum?: string; sessionKey?: string; builtAt?: string };
+type LocalBundle = { version: string; builtAt: string };
 
 let checked = false;
 
@@ -25,14 +26,14 @@ async function fetchManifest(): Promise<BundleManifest | null> {
   }
 }
 
-async function localVersion(): Promise<string> {
+async function localBundle(): Promise<LocalBundle> {
   try {
     const res = await fetch("/app-version.json", { cache: "no-store" });
-    if (!res.ok) return "";
-    const data = (await res.json()) as { version?: string };
-    return String(data?.version || "");
+    if (!res.ok) return { version: "", builtAt: "" };
+    const data = (await res.json()) as { version?: string; builtAt?: string };
+    return { version: String(data?.version || ""), builtAt: String(data?.builtAt || "") };
   } catch {
-    return "";
+    return { version: "", builtAt: "" };
   }
 }
 
@@ -51,13 +52,19 @@ export async function bootAppUpdater(): Promise<void> {
     // نؤجل فحص التحديث ثوانياً حتى لا يبطئ إقلاع التطبيق.
     window.setTimeout(async () => {
       try {
-        const [current, manifest] = await Promise.all([localVersion(), fetchManifest()]);
+        const [local, manifest] = await Promise.all([localBundle(), fetchManifest()]);
+        const current = local.version;
         const nextVersion = String(manifest?.version || "");
         const rawUrl = String(manifest?.url || "");
         const checksum = String(manifest?.checksum || "");
         const sessionKey = String(manifest?.sessionKey || "");
         const base = backendBaseUrl().replace(/\/+$/, "");
         if (!nextVersion || !rawUrl || !base || nextVersion === current) return;
+        // لا تُطبَّق حزمة أقدم من الحزمة المثبتة: يمنع تراجع التطبيق إلى بناء قديم
+        // إذا كان الخادم ما زال يقدّم نسخة أقدم من الحزمة المدمجة في التطبيق.
+        const localBuilt = Date.parse(local.builtAt);
+        const remoteBuilt = Date.parse(String(manifest?.builtAt || ""));
+        if (Number.isFinite(localBuilt) && Number.isFinite(remoteBuilt) && remoteBuilt <= localBuilt) return;
         // لا نطبق أبداً حزمة بلا توقيع: يرفض الخادم غير الموقّع، ونتحقق هنا أيضاً.
         if (!checksum || !sessionKey) return;
         const nextUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `${base}/${rawUrl.replace(/^\/+/, "")}`;
