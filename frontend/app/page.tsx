@@ -36,6 +36,7 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
+  const [checking, setChecking] = useState(true);
   const [online, setOnline] = useState(true);
 
   const goHome = (user: OfflineUser) => {
@@ -57,11 +58,10 @@ export default function LoginPage() {
 
     if (token && stored) {
       goHome(stored as unknown as OfflineUser);
-      return;
-    }
-    if (session && cached) {
+    } else if (session && cached) {
       goHome(session);
-      return;
+    } else {
+      setChecking(false);
     }
     return () => {
       window.removeEventListener("online", on);
@@ -167,6 +167,26 @@ export default function LoginPage() {
   }
 
   const pinReady = phase === "set_pin" ? pins[0].length === 4 && pins[1].length === 4 : pins[0].length === 4;
+
+  if (checking) {
+    return (
+      <main className="login-shell">
+        <section className="login-card login-boot" aria-busy="true">
+          <div className="brand-mark">
+            <Building2 size={29} />
+          </div>
+          <div className="eyebrow" style={{ textAlign: "center" }}>
+            HOUSING MANAGEMENT SYSTEM
+          </div>
+          <h1>نظام إدارة سكن الموظفين</h1>
+          <div className="login-boot-status">
+            <span className="boot-spinner" />
+            <span>جارٍ تجهيز التطبيق...</span>
+          </div>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <main className="login-shell">
@@ -309,9 +329,11 @@ export default function LoginPage() {
           <ThemePicker compact />
         </div>
         <div className="login-credit">
-          <span>الغيث لتصميم وتطوير الأنظمة والتطبيقات</span>
-          <a href="mailto:alimubark440@gmail.com">alimubark440@gmail.com</a>
-          <a href="https://alghaithapp.netlify.app/ar" target="_blank" rel="noopener noreferrer">الموقع</a>
+          <strong className="credit-brand">الغيث لتصميم وتطوير التطبيقات والأنظمة</strong>
+          <span className="credit-slogan">من الفكرة إلى الإطلاق… حلول رقمية تُنجز أعمالك.</span>
+          <a href="https://alghaithapp.netlify.app/ar" target="_blank" rel="noopener noreferrer" dir="ltr">
+            alghaithapp.netlify.app/ar
+          </a>
         </div>
       </div>
     </main>

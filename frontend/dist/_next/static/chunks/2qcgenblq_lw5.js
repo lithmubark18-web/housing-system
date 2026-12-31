@@ -1,0 +1,1 @@
+(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["object"==typeof document?document.currentScript:void 0,32035,t=>{"use strict";var e=t.i(43476),i=t.i(71645),o=t.i(45910),a=t.i(6356);t.s(["default",0,function(){return(0,i.useEffect)(()=>{window.location.replace((0,a.routePath)("/admin?tab=settings"))},[]),(0,e.jsx)(o.Loader,{label:"جارٍ فتح الإعدادات..."})}])}]);

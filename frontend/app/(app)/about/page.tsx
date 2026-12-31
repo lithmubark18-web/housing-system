@@ -524,18 +524,18 @@ export default function AboutPage() {
       )}
 
       <section className="section" id="designer">
-        <SectionTitle title="تصميم التطبيق" hint="الغيث لتصميم وتطوير الأنظمة والتطبيقات" />
+        <SectionTitle title="تصميم التطبيق" hint="الغيث لتصميم وتطوير التطبيقات والأنظمة" />
         <div className="form-panel">
-          <p className="muted" style={{ margin: "0 0 12px", lineHeight: 1.9 }}>
+          <p className="muted" style={{ margin: "0 0 6px", lineHeight: 1.9 }}>
             صُمّم هذا التطبيق وبُنيت واجهته بواسطة{" "}
-            <strong>الغيث لتصميم وتطوير الأنظمة والتطبيقات</strong> — تصميم وبناء تطبيقات وأنظمة إدارة متكاملة.
+            <strong>الغيث لتصميم وتطوير التطبيقات والأنظمة</strong> — تصميم وبناء تطبيقات وأنظمة إدارة متكاملة.
+          </p>
+          <p className="credit-slogan" style={{ margin: "0 0 12px" }}>
+            من الفكرة إلى الإطلاق… حلول رقمية تُنجز أعمالك.
           </p>
           <div className="share-btns">
-            <a className="primary-btn" href="mailto:alimubark440@gmail.com">
-              alimubark440@gmail.com
-            </a>
-            <a className="secondary-btn" href="https://alghaithapp.netlify.app/ar" target="_blank" rel="noopener noreferrer">
-              زيارة موقع المصمم
+            <a className="primary-btn" href="https://alghaithapp.netlify.app/ar" target="_blank" rel="noopener noreferrer">
+              زيارة موقع الغيث
             </a>
           </div>
         </div>

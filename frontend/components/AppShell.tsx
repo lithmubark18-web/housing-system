@@ -495,8 +495,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <footer className="app-footer">
           <span>نظام إدارة سكن الموظفين · الإصدار {appVersion}</span>
           <span className="app-credit">
-            تصميم وتطوير: الغيث للأنظمة والتطبيقات ·{" "}
-            <a href="mailto:alimubark440@gmail.com">alimubark440@gmail.com</a>
+            تصميم وتطوير: الغيث لتصميم وتطوير التطبيقات والأنظمة ·{" "}
+            <a href="https://alghaithapp.netlify.app/ar" target="_blank" rel="noopener noreferrer" dir="ltr">
+              alghaithapp.netlify.app/ar
+            </a>
           </span>
           <span>{data?.meta?.serverTime ? `وقت الخادم: ${timeAgo(data.meta.serverTime)}` : ""}</span>
         </footer>
