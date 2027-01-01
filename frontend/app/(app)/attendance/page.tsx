@@ -25,6 +25,7 @@ import {
 import { downloadCsv, downloadSectionsXls, printReportSections, shareText } from "@/lib/export";
 import { formatDate, formatDateTime, formatNumber, todayISO } from "@/lib/format";
 import { useApp } from "@/lib/store";
+import { EMERGENCY_LABELS, EMERGENCY_MODES } from "@/lib/emergency";
 import type {
   AttendanceCompanyReport,
   AttendanceDailyReport,
@@ -33,6 +34,7 @@ import type {
   AttendanceRow,
   AttendanceWorkerReport,
   Bootstrap,
+  EmergencyMode,
 } from "@/lib/types";
 import {
   Alert,
@@ -50,7 +52,7 @@ import {
   TextInput,
 } from "@/components/ui";
 
-type TabId = "record" | "report";
+type TabId = "record" | "report" | "dept";
 type DraftMap = Record<string, { status: string; note: string }>;
 
 const PAGE_SIZE = 50;
@@ -85,6 +87,40 @@ function countByDuty(rows: Array<Pick<AttendanceRow, "dutyStatus">>): Record<str
     counts[key] += 1;
   }
   return counts;
+}
+
+/* تصنيف المتواجدين في ملخص الإدارات حسب السكن الأصلي ونوع الخدمة والمرحلة */
+type PresenceCategory = "القرى المجاورة" | "من الحديدة" | "من السكن" | "من الحديدة والسكن" | "أخرى";
+
+const VILLAGE_HOME_CORES = ["ولي", "زحيفي", "ضبره", "صليف"];
+
+function homeCore(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه")
+    .replace(/ـ/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/^ال/, "");
+}
+
+function classifyPresence(row: AttendanceRow, mode: EmergencyMode): PresenceCategory {
+  const core = homeCore(row.homeLocation || "");
+  if (VILLAGE_HOME_CORES.some((village) => core.includes(village))) return "القرى المجاورة";
+  const isHodeidah = core.includes("حديده");
+  const housingEntitled = (row.serviceType || "").trim() === "سكن";
+  if (mode === "orange" || mode === "red") {
+    if (isHodeidah || housingEntitled) return "من الحديدة والسكن";
+    return "أخرى";
+  }
+  if (isHodeidah) {
+    if (mode === "normal" && row.dutyStatus === "مداوم") return "من السكن";
+    return "من الحديدة";
+  }
+  if (housingEntitled) return "من السكن";
+  return "أخرى";
 }
 
 function dutyTone(status: string): "good" | "warn" | "muted" {
@@ -387,6 +423,7 @@ export default function AttendancePage() {
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [deptExpanded, setDeptExpanded] = useState<Record<string, boolean>>({});
   const [periodFrom, setPeriodFrom] = useState(() => todayISO());
   const [periodTo, setPeriodTo] = useState(() => todayISO());
   const [rangePage, setRangePage] = useState<AttendancePage | null>(null);
@@ -683,6 +720,69 @@ export default function AttendancePage() {
       }),
     [report, reportRows],
   );
+
+  const emergencyMode: EmergencyMode = EMERGENCY_MODES.includes((data?.emergency?.mode || "normal") as EmergencyMode)
+    ? ((data?.emergency?.mode || "normal") as EmergencyMode)
+    : "normal";
+  const deptCategoryOrder: PresenceCategory[] =
+    emergencyMode === "orange" || emergencyMode === "red"
+      ? ["القرى المجاورة", "من الحديدة والسكن", "أخرى"]
+      : ["القرى المجاورة", "من الحديدة", "من السكن", "أخرى"];
+  const deptRuleText =
+    emergencyMode === "yellow"
+      ? "المرحلة الصفراء: القرى المجاورة ثابتة في كل المراحل؛ أهل الحديدة يُصنّفون «من الحديدة»؛ مستحقو السكن (نوع الخدمة: سكن) يُصنّفون «من السكن»."
+      : emergencyMode === "orange" || emergencyMode === "red"
+        ? "المرحلة البرتقالية: القرى المجاورة ثابتة في كل المراحل؛ أهل الحديدة ومستحقو السكن يُدمجان في تصنيف واحد «من الحديدة والسكن»."
+        : "المرحلة الطبيعية: القرى المجاورة ثابتة في كل المراحل؛ أهل الحديدة حسب الدوام الدوري — المداوم «من السكن» والراحة «من الحديدة»؛ ومستحقو السكن «من السكن».";
+
+  const presentRows = useMemo(
+    () => rangeSourceRows.filter((row) => row.status === "متواجد"),
+    [rangeSourceRows],
+  );
+
+  const deptSummary = useMemo(() => {
+    const byDepartment = new Map<
+      string,
+      {
+        department: string;
+        total: number;
+        categories: Partial<Record<PresenceCategory, number>>;
+        workers: Array<AttendanceRow & { category: PresenceCategory }>;
+      }
+    >();
+    for (const row of presentRows) {
+      const department = (row.department || "").trim() || "غير محدد";
+      const category = classifyPresence(row, emergencyMode);
+      const entry =
+        byDepartment.get(department) || { department, total: 0, categories: {}, workers: [] };
+      entry.total += 1;
+      entry.categories[category] = (entry.categories[category] || 0) + 1;
+      entry.workers.push({ ...row, category });
+      byDepartment.set(department, entry);
+    }
+    const orderIndex = new Map(deptCategoryOrder.map((category, index) => [category, index]));
+    return Array.from(byDepartment.values())
+      .map((entry) => ({
+        ...entry,
+        workers: entry.workers.sort(
+          (a, b) =>
+            (orderIndex.get(a.category) ?? 99) - (orderIndex.get(b.category) ?? 99) ||
+            a.name.localeCompare(b.name, "ar"),
+        ),
+      }))
+      .sort((a, b) => b.total - a.total || a.department.localeCompare(b.department, "ar"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presentRows, emergencyMode]);
+
+  const deptCategoryTotals = useMemo(() => {
+    const totals: Partial<Record<PresenceCategory, number>> = {};
+    for (const entry of deptSummary) {
+      for (const [category, count] of Object.entries(entry.categories)) {
+        totals[category as PresenceCategory] = (totals[category as PresenceCategory] || 0) + (count || 0);
+      }
+    }
+    return totals;
+  }, [deptSummary]);
 
   const rangeLabel = rangePage?.rangeMode
     ? `${formatDate(rangePage.dateFrom || periodFrom)} إلى ${formatDate(rangePage.dateTo || periodTo)} (${formatNumber(rangePage.periodDays || 0)} يوم)`
@@ -1025,6 +1125,122 @@ export default function AttendancePage() {
     void shareText("تقرير الحضور", buildWhatsAppText(companyName, departmentName));
   }
 
+  function deptReportMeta(): string[] {
+    const shiftText =
+      Array.from(new Set(presentRows.map((row) => (row.shift || "").trim()).filter(Boolean))).join("، ") ||
+      batchShift ||
+      "غير محددة";
+    const userText = user?.name ? `${user.name}${user.username ? ` (${user.username})` : ""}` : user?.username || "—";
+    return [
+      data?.settings?.orgName || "إدارة السكن",
+      rangePage?.rangeMode ? `الفترة: ${rangeLabel}` : `التاريخ: ${formatDate(date)}`,
+      `المرحلة: ${EMERGENCY_LABELS[emergencyMode]}`,
+      `الوردية: ${shiftText}`,
+      `المستخدم: ${userText}`,
+      `وقت التصدير: ${formatDateTime(new Date().toISOString())}`,
+      `إجمالي المتواجدين: ${formatNumber(presentRows.length)} في ${formatNumber(deptSummary.length)} إدارة`,
+      `التصنيفات: ${deptCategoryOrder.map((category) => `${category} ${formatNumber(deptCategoryTotals[category] || 0)}`).join(" · ")}`,
+    ];
+  }
+
+  function deptWorkerRows(department: string) {
+    const entry = deptSummary.find((item) => item.department === department);
+    return (entry?.workers || []).map((worker) => [
+      worker.name,
+      worker.employeeCode || worker.cardNumber || "—",
+      worker.category,
+      worker.shift || batchShift || "—",
+      worker.markedAt ? formatDateTime(worker.markedAt) : "افتراضي (لم يُرسل بعد)",
+      worker.markedBy || worker.markedByUsername || "—",
+    ]);
+  }
+
+  function exportDeptPdf() {
+    if (!deptSummary.length) return;
+    const summaryRows: Array<Array<string | number>> = deptSummary.map((entry) => [
+      entry.department,
+      ...deptCategoryOrder.map((category) => entry.categories[category] || 0),
+      entry.total,
+    ]);
+    summaryRows.push([
+      "الإجمالي الكلي",
+      ...deptCategoryOrder.map((category) => deptCategoryTotals[category] || 0),
+      presentRows.length,
+    ]);
+    const ok = printReportSections(
+      `ملخص المتواجدين حسب الإدارات — ${rangePage?.rangeMode ? rangeLabel : formatDate(date)}`,
+      deptReportMeta(),
+      [
+        {
+          heading: `الخلاصة — ${EMERGENCY_LABELS[emergencyMode]}`,
+          headers: ["الإدارة", ...deptCategoryOrder, "إجمالي المتواجدين"],
+          rows: summaryRows,
+        },
+        ...deptSummary.map((entry) => ({
+          heading: `الإدارة: ${entry.department} (${formatNumber(entry.total)} متواجد)`,
+          headers: ["الاسم", "الكود", "التصنيف", "الوردية", "وقت الإرسال", "أرسله"],
+          rows: deptWorkerRows(entry.department),
+        })),
+      ],
+    );
+    if (ok) announce("تم تجهيز ملخص الإدارات PDF — اختر «حفظ كـ PDF» من نافذة الطباعة");
+  }
+
+  function exportDeptExcel() {
+    if (!deptSummary.length) return;
+    downloadSectionsXls(
+      `attendance-departments-${rangePage?.rangeMode ? `${rangePage.dateFrom}-${rangePage.dateTo}` : date}.xls`,
+      "ملخص الإدارات",
+      `ملخص المتواجدين حسب الإدارات — ${EMERGENCY_LABELS[emergencyMode]}`,
+      deptReportMeta(),
+      [
+        {
+          heading: "الخلاصة حسب الإدارة",
+          headers: ["الإدارة", ...deptCategoryOrder, "إجمالي المتواجدين"],
+          rows: [
+            ...deptSummary.map((entry) => [
+              entry.department,
+              ...deptCategoryOrder.map((category) => entry.categories[category] || 0),
+              entry.total,
+            ]),
+            [
+              "الإجمالي الكلي",
+              ...deptCategoryOrder.map((category) => deptCategoryTotals[category] || 0),
+              presentRows.length,
+            ],
+          ],
+        },
+        ...deptSummary.map((entry) => ({
+          heading: `العمال — ${entry.department}`,
+          headers: ["الاسم", "الكود", "التصنيف", "الوردية", "وقت الإرسال", "أرسله"],
+          rows: deptWorkerRows(entry.department),
+        })),
+      ],
+    );
+    announce("تم تصدير ملخص الإدارات");
+  }
+
+  function shareDeptSummary() {
+    const lines = [
+      `${data?.settings?.orgName || "إدارة السكن"} — ملخص المتواجدين حسب الإدارات`,
+      `التاريخ: ${rangePage?.rangeMode ? rangeLabel : formatDate(date)}`,
+      `المرحلة: ${EMERGENCY_LABELS[emergencyMode]}`,
+      `الوردية: ${batchShift || Array.from(new Set(presentRows.map((row) => (row.shift || "").trim()).filter(Boolean))).join("، ") || "غير محددة"}`,
+      `المستخدم: ${user?.name || user?.username || "—"}`,
+      `وقت الإرسال: ${formatDateTime(new Date().toISOString())}`,
+      `إجمالي المتواجدين: ${formatNumber(presentRows.length)} في ${formatNumber(deptSummary.length)} إدارة`,
+      `التصنيفات: ${deptCategoryOrder.map((category) => `${category} ${formatNumber(deptCategoryTotals[category] || 0)}`).join(" · ")}`,
+      "",
+    ];
+    for (const entry of deptSummary) {
+      const counts = deptCategoryOrder
+        .map((category) => `${category}: ${formatNumber(entry.categories[category] || 0)}`)
+        .join(" · ");
+      lines.push(`■ ${entry.department} — متواجد ${formatNumber(entry.total)} (${counts})`);
+    }
+    void shareText("ملخص المتواجدين حسب الإدارات", lines.join("\n"));
+  }
+
   function toggleCompany(name: string) {
     setExpanded((prev) => ({ ...prev, [name]: !prev[name] }));
   }
@@ -1178,6 +1394,7 @@ export default function AttendancePage() {
             tabs={[
               { id: "record", label: "سجل التحضير", count: liveRows.length },
               { id: "report", label: "التقرير المجمّع", count: report.companies.length },
+              { id: "dept", label: "ملخص الإدارات", count: deptSummary.length },
             ]}
             active={tab}
             onChange={(id) => setTab(id)}
@@ -1747,6 +1964,187 @@ export default function AttendancePage() {
                     );
                   })}
                 </div>
+                </>
+              )}
+            </>
+          )}
+
+          {tab === "dept" && (
+            <>
+              <section className="form-panel filters-panel attendance-report-head">
+                <div className="filters-row">
+                  <div className="attendance-report-summary">
+                    <strong>{formatNumber(presentRows.length)}</strong> متواجد في{" "}
+                    <strong>{formatNumber(deptSummary.length)}</strong> إدارة
+                  </div>
+                  <div className="filters-spacer" />
+                  <Badge tone={emergencyMode === "normal" ? "info" : emergencyMode === "yellow" ? "warn" : "bad"} dot>
+                    {EMERGENCY_LABELS[emergencyMode]}
+                  </Badge>
+                  <button type="button" className="secondary-btn" onClick={exportDeptPdf} disabled={!deptSummary.length}>
+                    <FileText size={16} /> تصدير PDF
+                  </button>
+                  <button type="button" className="secondary-btn" onClick={exportDeptExcel} disabled={!deptSummary.length}>
+                    <Download size={16} /> تصدير Excel
+                  </button>
+                  <button type="button" className="secondary-btn" onClick={shareDeptSummary} disabled={!deptSummary.length}>
+                    <MessageCircle size={16} /> إرسال عبر واتساب
+                  </button>
+                </div>
+                <div className="attendance-report-legend">
+                  {deptCategoryOrder.map((category) => (
+                    <Badge key={category} tone="info" dot>
+                      {category}: {formatNumber(deptCategoryTotals[category] || 0)}
+                    </Badge>
+                  ))}
+                  {rangePage?.rangeMode && <Badge tone="info">الفترة: {rangeLabel}</Badge>}
+                </div>
+                <Alert tone="info">{deptRuleText}</Alert>
+              </section>
+
+              {deptSummary.length === 0 ? (
+                <EmptyState
+                  title="لا يوجد متواجدون في هذا اليوم"
+                  hint={rangeSourceRows.length ? "كل العمال غير متواجدين حسب التحضير الحالي" : "لا يوجد عمال ضمن نطاقك"}
+                />
+              ) : (
+                <>
+                  <section className="table-card attendance-summary-card">
+                    <div className="table-scroll">
+                      <table className="compact-table attendance-summary-table">
+                        <thead>
+                          <tr>
+                            <th>الإدارة</th>
+                            {deptCategoryOrder.map((category) => (
+                              <th key={category}>{category}</th>
+                            ))}
+                            <th>إجمالي المتواجدين</th>
+                            <th>الأسماء</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {deptSummary.map((entry) => {
+                            const open = Boolean(deptExpanded[entry.department]);
+                            return (
+                              <tr key={entry.department}>
+                                <td>
+                                  <strong>{entry.department}</strong>
+                                </td>
+                                {deptCategoryOrder.map((category) => (
+                                  <td key={category}>{formatNumber(entry.categories[category] || 0)}</td>
+                                ))}
+                                <td>
+                                  <strong>{formatNumber(entry.total)}</strong>
+                                </td>
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="secondary-btn small-btn"
+                                    onClick={() =>
+                                      setDeptExpanded((prev) => ({ ...prev, [entry.department]: !prev[entry.department] }))
+                                    }
+                                    aria-expanded={open}
+                                  >
+                                    <ChevronDown size={14} /> {open ? "إخفاء الأسماء" : "إظهار الأسماء"}
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                        <tfoot>
+                          <tr>
+                            <td>الإجمالي الكلي</td>
+                            {deptCategoryOrder.map((category) => (
+                              <td key={category}>
+                                <strong>{formatNumber(deptCategoryTotals[category] || 0)}</strong>
+                              </td>
+                            ))}
+                            <td>
+                              <strong>{formatNumber(presentRows.length)}</strong>
+                            </td>
+                            <td></td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                  </section>
+
+                  <div className="attendance-report-list">
+                    {deptSummary
+                      .filter((entry) => deptExpanded[entry.department])
+                      .map((entry) => (
+                        <section key={entry.department} className="table-card attendance-company-card">
+                          <div className="attendance-company-head">
+                            <span className="attendance-company-title">
+                              <Briefcase size={17} />
+                              <strong>{entry.department}</strong>
+                              <Badge tone="good">{formatNumber(entry.total)} متواجد</Badge>
+                            </span>
+                            <span className="attendance-company-stats">
+                              {deptCategoryOrder
+                                .filter((category) => entry.categories[category])
+                                .map((category) => (
+                                  <span key={category} className="attendance-chip status-chip-info">
+                                    {category}: <b>{formatNumber(entry.categories[category] || 0)}</b>
+                                  </span>
+                                ))}
+                            </span>
+                          </div>
+                          <div className="attendance-company-body">
+                            {deptCategoryOrder
+                              .filter((category) => entry.workers.some((worker) => worker.category === category))
+                              .map((category) => (
+                                <div key={category} className="attendance-dept-block">
+                                  <div className="attendance-dept-head">
+                                    <span className="attendance-dept-title">
+                                      <strong>{category}</strong>
+                                      <Badge tone="info">
+                                        {formatNumber(entry.workers.filter((worker) => worker.category === category).length)} متواجد
+                                      </Badge>
+                                    </span>
+                                  </div>
+                                  <div className="table-scroll">
+                                    <table className="compact-table attendance-worker-table">
+                                      <thead>
+                                        <tr>
+                                          <th>الاسم</th>
+                                          <th>الكود</th>
+                                          <th>الوردية</th>
+                                          <th>وقت الإرسال</th>
+                                          <th>أرسله</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {entry.workers
+                                          .filter((worker) => worker.category === category)
+                                          .map((worker) => (
+                                            <tr key={worker.residentId} className="attendance-worker-row">
+                                              <td>
+                                                <strong>{worker.name || "—"}</strong>
+                                                {worker.jobTitle && <small className="block-note">{worker.jobTitle}</small>}
+                                              </td>
+                                              <td dir="ltr">{worker.employeeCode || worker.cardNumber || "—"}</td>
+                                              <td>{worker.shift || batchShift || "—"}</td>
+                                              <td>
+                                                {worker.markedAt ? (
+                                                  formatDateTime(worker.markedAt)
+                                                ) : (
+                                                  <span className="muted">افتراضي (لم يُرسل بعد)</span>
+                                                )}
+                                              </td>
+                                              <td>{worker.markedBy || worker.markedByUsername || "—"}</td>
+                                            </tr>
+                                          ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                </div>
+                              ))}
+                          </div>
+                        </section>
+                      ))}
+                  </div>
                 </>
               )}
             </>
