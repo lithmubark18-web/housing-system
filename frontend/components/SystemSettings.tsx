@@ -1033,7 +1033,7 @@ export default function SystemSettings() {
               <li>
                 <ShieldCheck size={16} />
                 <span>الإصدار</span>
-                <Badge tone="muted">v{data.meta?.version || "2.4.0"}</Badge>
+                <Badge tone="muted">v{data.meta?.version || "2.4.1"}</Badge>
               </li>
               <li>
                 <RefreshCw size={16} />

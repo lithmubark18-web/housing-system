@@ -162,7 +162,7 @@ def test_roles_schema_version_and_helpers(client: TestClient, admin_headers: dic
     version = client.get("/api/bootstrap/version", headers=admin_headers)
     assert version.status_code == 200, version.text
     vbody = version.json()
-    assert vbody["version"] == "2.4.0"
+    assert vbody["version"] == "2.4.1"
     assert vbody["schemaVersion"] == 4
 
     # توحيد خيار السكن

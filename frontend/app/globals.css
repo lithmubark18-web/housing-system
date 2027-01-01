@@ -887,6 +887,8 @@ a.workflow-step:hover{border-color:#bcd4f7;background:#f5f9ff}
 .topbar-userdate-body{display:grid;line-height:1.2;min-width:0;text-align:right}
 .topbar-userdate-body strong{font-size:11.5px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
 .topbar-userdate-body small{font-size:10px;color:rgba(255,255,255,.82);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+.topbar-version{display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);color:#fff;font-size:10.5px;font-weight:800;white-space:nowrap;flex-shrink:0;direction:ltr}
+@media(max-width:420px){.topbar-version{display:none}}
 .app-footer{background:linear-gradient(135deg,var(--primary2) 0%,var(--primary) 100%);color:#fff;border-top:0;border-radius:14px;padding:12px 16px;margin-top:26px}
 .app-footer a{color:#fff;text-decoration:underline;text-underline-offset:2px}
 .app-footer .app-credit{color:rgba(255,255,255,.92)}
