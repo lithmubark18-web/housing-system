@@ -182,7 +182,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const lastSyncLabel = syncedAt
     ? `آخر مزامنة ${new Date(syncedAt).toLocaleTimeString("ar-EG-u-nu-latn", { hour: "2-digit", minute: "2-digit" })}`
     : "لم تتم مزامنة بعد";
-  const appVersion = data?.meta?.version || "2.3.0";
+  const appVersion = data?.meta?.version || "2.4.0";
   const onlineNow = online && !offline;
 
   // وضع الطوارئ: يُحدَّث من بيانات الخادم ومن النسخة المحفوظة، ويُزامَن دورياً كل دقيقة.
