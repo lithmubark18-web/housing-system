@@ -45,12 +45,15 @@ import {
   Loader,
   PageHead,
   Pagination,
+  Divider,
   SearchInput,
+  SectionTitle,
   Select,
   StatCard,
   Tabs,
   TextInput,
 } from "@/components/ui";
+import { BarList, DonutChart } from "@/components/Charts";
 
 type TabId = "record" | "report" | "dept";
 type DraftMap = Record<string, { status: string; note: string }>;
@@ -105,6 +108,14 @@ function homeCore(value: string): string {
     .replace(/\s+/g, " ")
     .replace(/^ال/, "");
 }
+
+const CATEGORY_COLORS: Record<PresenceCategory, string> = {
+  "القرى المجاورة": "#0f9d68",
+  "من الحديدة": "#e6a700",
+  "من السكن": "#1769e0",
+  "من الحديدة والسكن": "#f0782a",
+  "أخرى": "#5b6b7c",
+};
 
 function classifyPresence(row: AttendanceRow, mode: EmergencyMode): PresenceCategory {
   const core = homeCore(row.homeLocation || "");
@@ -424,6 +435,7 @@ export default function AttendancePage() {
   const [exporting, setExporting] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [deptExpanded, setDeptExpanded] = useState<Record<string, boolean>>({});
+  const [companyExpanded, setCompanyExpanded] = useState<Record<string, boolean>>({});
   const [periodFrom, setPeriodFrom] = useState(() => todayISO());
   const [periodTo, setPeriodTo] = useState(() => todayISO());
   const [rangePage, setRangePage] = useState<AttendancePage | null>(null);
@@ -783,6 +795,48 @@ export default function AttendancePage() {
     }
     return totals;
   }, [deptSummary]);
+
+  const companySummary = useMemo(() => {
+    const byCompany = new Map<
+      string,
+      {
+        company: string;
+        total: number;
+        categories: Partial<Record<PresenceCategory, number>>;
+        departments: Array<{
+          department: string;
+          total: number;
+          categories: Partial<Record<PresenceCategory, number>>;
+        }>;
+      }
+    >();
+    for (const row of presentRows) {
+      const company = (row.company || "").trim() || "غير محدد";
+      const department = (row.department || "").trim() || "غير محدد";
+      const category = classifyPresence(row, emergencyMode);
+      const companyEntry =
+        byCompany.get(company) || { company, total: 0, categories: {}, departments: [] };
+      companyEntry.total += 1;
+      companyEntry.categories[category] = (companyEntry.categories[category] || 0) + 1;
+      let deptEntry = companyEntry.departments.find((item) => item.department === department);
+      if (!deptEntry) {
+        deptEntry = { department, total: 0, categories: {} };
+        companyEntry.departments.push(deptEntry);
+      }
+      deptEntry.total += 1;
+      deptEntry.categories[category] = (deptEntry.categories[category] || 0) + 1;
+      byCompany.set(company, companyEntry);
+    }
+    return Array.from(byCompany.values())
+      .map((entry) => ({
+        ...entry,
+        departments: entry.departments.sort(
+          (a, b) => b.total - a.total || a.department.localeCompare(b.department, "ar"),
+        ),
+      }))
+      .sort((a, b) => b.total - a.total || a.company.localeCompare(b.company, "ar"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presentRows, emergencyMode]);
 
   const rangeLabel = rangePage?.rangeMode
     ? `${formatDate(rangePage.dateFrom || periodFrom)} إلى ${formatDate(rangePage.dateTo || periodTo)} (${formatNumber(rangePage.periodDays || 0)} يوم)`
@@ -1172,7 +1226,23 @@ export default function AttendancePage() {
       deptReportMeta(),
       [
         {
-          heading: `الخلاصة — ${EMERGENCY_LABELS[emergencyMode]}`,
+          heading: "الخلاصة على مستوى الشركة",
+          headers: ["الشركة / الجهة", ...deptCategoryOrder, "إجمالي المتواجدين"],
+          rows: [
+            ...companySummary.map((entry) => [
+              entry.company,
+              ...deptCategoryOrder.map((category) => entry.categories[category] || 0),
+              entry.total,
+            ]),
+            [
+              "الإجمالي الكلي",
+              ...deptCategoryOrder.map((category) => deptCategoryTotals[category] || 0),
+              presentRows.length,
+            ],
+          ],
+        },
+        {
+          heading: `الخلاصة على مستوى الإدارة — ${EMERGENCY_LABELS[emergencyMode]}`,
           headers: ["الإدارة", ...deptCategoryOrder, "إجمالي المتواجدين"],
           rows: summaryRows,
         },
@@ -1194,6 +1264,22 @@ export default function AttendancePage() {
       `ملخص المتواجدين حسب الإدارات — ${EMERGENCY_LABELS[emergencyMode]}`,
       deptReportMeta(),
       [
+        {
+          heading: "الخلاصة على مستوى الشركة",
+          headers: ["الشركة / الجهة", ...deptCategoryOrder, "إجمالي المتواجدين"],
+          rows: [
+            ...companySummary.map((entry) => [
+              entry.company,
+              ...deptCategoryOrder.map((category) => entry.categories[category] || 0),
+              entry.total,
+            ]),
+            [
+              "الإجمالي الكلي",
+              ...deptCategoryOrder.map((category) => deptCategoryTotals[category] || 0),
+              presentRows.length,
+            ],
+          ],
+        },
         {
           heading: "الخلاصة حسب الإدارة",
           headers: ["الإدارة", ...deptCategoryOrder, "إجمالي المتواجدين"],
@@ -1232,6 +1318,14 @@ export default function AttendancePage() {
       `التصنيفات: ${deptCategoryOrder.map((category) => `${category} ${formatNumber(deptCategoryTotals[category] || 0)}`).join(" · ")}`,
       "",
     ];
+    lines.push("الشركات:");
+    for (const entry of companySummary) {
+      const counts = deptCategoryOrder
+        .map((category) => `${category}: ${formatNumber(entry.categories[category] || 0)}`)
+        .join(" · ");
+      lines.push(`● ${entry.company} — متواجد ${formatNumber(entry.total)} (${counts})`);
+    }
+    lines.push("", "الإدارات:");
     for (const entry of deptSummary) {
       const counts = deptCategoryOrder
         .map((category) => `${category}: ${formatNumber(entry.categories[category] || 0)}`)
@@ -2009,7 +2103,144 @@ export default function AttendancePage() {
                 />
               ) : (
                 <>
+                  <div className="dash-grid">
+                    <section className="form-panel">
+                      <SectionTitle title="التوزيع حسب التصنيف" hint={EMERGENCY_LABELS[emergencyMode]} />
+                      <DonutChart
+                        data={deptCategoryOrder
+                          .filter((category) => deptCategoryTotals[category])
+                          .map((category) => ({
+                            label: category,
+                            value: deptCategoryTotals[category] || 0,
+                            color: CATEGORY_COLORS[category],
+                          }))}
+                        centerLabel="متواجد"
+                        centerValue={formatNumber(presentRows.length)}
+                        size={170}
+                        thickness={20}
+                      />
+                    </section>
+                    <section className="form-panel">
+                      <SectionTitle title="المتواجدون حسب الإدارة" hint="أكبر الإدارات عدداً" />
+                      <BarList data={deptSummary.slice(0, 8).map((entry) => ({ label: entry.department, value: entry.total }))} />
+                      <Divider label="حسب الشركة" />
+                      <BarList data={companySummary.slice(0, 8).map((entry) => ({ label: entry.company, value: entry.total }))} />
+                    </section>
+                  </div>
+
                   <section className="table-card attendance-summary-card">
+                    <div className="panel-title">
+                      <div>
+                        <h2>الملخص على مستوى الشركة</h2>
+                        <span>إجمالي المتواجدين لكل شركة وتوزيعهم على التصنيفات — الإدارات التابعة عند التوسيع</span>
+                      </div>
+                    </div>
+                    <div className="table-scroll">
+                      <table className="compact-table attendance-summary-table">
+                        <thead>
+                          <tr>
+                            <th>الشركة / الجهة</th>
+                            {deptCategoryOrder.map((category) => (
+                              <th key={category}>{category}</th>
+                            ))}
+                            <th>إجمالي المتواجدين</th>
+                            <th>الإدارات</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {companySummary.map((entry) => {
+                            const open = Boolean(companyExpanded[entry.company]);
+                            return (
+                              <tr key={entry.company}>
+                                <td>
+                                  <strong>{entry.company}</strong>
+                                </td>
+                                {deptCategoryOrder.map((category) => (
+                                  <td key={category}>{formatNumber(entry.categories[category] || 0)}</td>
+                                ))}
+                                <td>
+                                  <strong>{formatNumber(entry.total)}</strong>
+                                </td>
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="secondary-btn small-btn"
+                                    onClick={() =>
+                                      setCompanyExpanded((prev) => ({ ...prev, [entry.company]: !prev[entry.company] }))
+                                    }
+                                    aria-expanded={open}
+                                  >
+                                    <ChevronDown size={14} /> {open ? "إخفاء" : "إظهار الإدارات"}
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                        <tfoot>
+                          <tr>
+                            <td>الإجمالي الكلي</td>
+                            {deptCategoryOrder.map((category) => (
+                              <td key={category}>
+                                <strong>{formatNumber(deptCategoryTotals[category] || 0)}</strong>
+                              </td>
+                            ))}
+                            <td>
+                              <strong>{formatNumber(presentRows.length)}</strong>
+                            </td>
+                            <td></td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                    {companySummary
+                      .filter((entry) => companyExpanded[entry.company])
+                      .map((entry) => (
+                        <div key={entry.company} className="attendance-company-body">
+                          <div className="attendance-dept-head">
+                            <span className="attendance-dept-title">
+                              <Building2 size={15} />
+                              <strong>{entry.company}</strong>
+                              <Badge tone="info">{formatNumber(entry.departments.length)} إدارة</Badge>
+                            </span>
+                          </div>
+                          <div className="table-scroll">
+                            <table className="compact-table attendance-summary-table">
+                              <thead>
+                                <tr>
+                                  <th>الإدارة</th>
+                                  {deptCategoryOrder.map((category) => (
+                                    <th key={category}>{category}</th>
+                                  ))}
+                                  <th>إجمالي المتواجدين</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {entry.departments.map((department) => (
+                                  <tr key={department.department}>
+                                    <td>{department.department}</td>
+                                    {deptCategoryOrder.map((category) => (
+                                      <td key={category}>{formatNumber(department.categories[category] || 0)}</td>
+                                    ))}
+                                    <td>
+                                      <strong>{formatNumber(department.total)}</strong>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      ))}
+                  </section>
+
+                  <section className="table-card attendance-summary-card">
+                    <div className="panel-title">
+                      <div>
+                        <h2>الملخص على مستوى الإدارة</h2>
+                        <span>عدد المتواجدين لكل إدارة وتوزيعهم على التصنيفات — الأسماء عند التوسيع</span>
+                      </div>
+                    </div>
                     <div className="table-scroll">
                       <table className="compact-table attendance-summary-table">
                         <thead>

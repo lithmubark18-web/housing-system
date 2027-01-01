@@ -343,13 +343,24 @@ export default function ResidentsPage() {
     };
     const pick = (saved: string[] | undefined, derived: string[]) =>
       Array.isArray(saved) && saved.length ? saved : derived;
+    const inactiveCompanyKeys = new Set(
+      (settingsLookups?.inactiveCompanies || []).map((name) =>
+        name.trim().toLowerCase().replace(/[أإآ]/g, "ا").replace(/ة/g, "ه"),
+      ),
+    );
+    const hideInactive = (values: string[]) =>
+      inactiveCompanyKeys.size
+        ? values.filter(
+            (value) => !inactiveCompanyKeys.has(value.trim().toLowerCase().replace(/[أإآ]/g, "ا").replace(/ة/g, "ه")),
+          )
+        : values;
     return {
-      companies: pick(settingsLookups?.companies, [
+      companies: hideInactive(pick(settingsLookups?.companies, [
         ...new Set([
           ...distinct((r) => r.company),
           ...(data?.contractors || []).map((contractor) => (contractor.name || "").trim()).filter(Boolean),
         ]),
-      ]),
+      ])),
       departments: pick(settingsLookups?.departments, [
         ...new Set([
           ...distinct((r) => r.department),

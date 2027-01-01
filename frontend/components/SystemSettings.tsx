@@ -93,7 +93,7 @@ const SETTINGS_TABS = [
 ] as const;
 
 const LOOKUP_GROUPS = [
-  { key: "companies", label: "الشركات والجهات", hint: "قائمة الشركة / المتعهد في نموذج الموظف" },
+  { key: "companies", label: "الشركات والجهات", hint: "قائمة الشركة / المتعهد في نموذج الموظف — إيقاف شركة يستبعدها من التقارير والملخصات" },
   { key: "departments", label: "الإدارات", hint: "قائمة الإدارة في نموذج الموظف" },
   { key: "jobTitles", label: "المسميات الوظيفية", hint: "قائمة المسمى الوظيفي" },
   { key: "dutyTypes", label: "أنواع الدوام", hint: "قائمة نوع الدوام (شرح الدورة)" },
@@ -120,6 +120,7 @@ type Draft = {
   features: Record<string, boolean>;
   attendanceShifts: string[];
   lookups: Record<LookupKey, string[]>;
+  inactiveCompanies: string[];
 };
 
 function toDraft(settings?: Settings | null): Draft {
@@ -151,6 +152,7 @@ function toDraft(settings?: Settings | null): Draft {
     lookups: Object.fromEntries(
       LOOKUP_GROUPS.map((group) => [group.key, [...(settings?.lookups?.[group.key] || [])]]),
     ) as Record<LookupKey, string[]>,
+    inactiveCompanies: [...(settings?.lookups?.inactiveCompanies || [])],
   };
 }
 
@@ -376,12 +378,17 @@ export default function SystemSettings() {
         portals: draft.portals,
         features: draft.features,
         attendanceShifts: cleanedShifts,
-        lookups: Object.fromEntries(
-          LOOKUP_GROUPS.map((group) => [
-            group.key,
-            Array.from(new Set((draft.lookups[group.key] || []).map((value) => value.trim()).filter(Boolean))),
-          ]),
-        ) as Settings["lookups"],
+        lookups: {
+          ...(Object.fromEntries(
+            LOOKUP_GROUPS.map((group) => [
+              group.key,
+              Array.from(new Set((draft.lookups[group.key] || []).map((value) => value.trim()).filter(Boolean))),
+            ]),
+          ) as Settings["lookups"]),
+          inactiveCompanies: Array.from(
+            new Set(draft.inactiveCompanies.map((value) => value.trim()).filter(Boolean)),
+          ),
+        },
       });
       await reload();
       setDirty(false);
@@ -509,6 +516,32 @@ export default function SystemSettings() {
                           }}
                           aria-label={`قيمة ${group.label}`}
                         />
+                        {group.key === "companies" && (
+                          <button
+                            type="button"
+                            className="secondary-btn small-btn"
+                            disabled={readOnly}
+                            title="إيقاف الشركة يستبعدها من التقارير والملخصات والتحضير"
+                            onClick={() => {
+                              const name = value.trim();
+                              if (!name) return;
+                              const exists = draft.inactiveCompanies.some(
+                                (item) => item.trim().toLowerCase() === name.toLowerCase(),
+                              );
+                              update({
+                                inactiveCompanies: exists
+                                  ? draft.inactiveCompanies.filter((item) => item.trim().toLowerCase() !== name.toLowerCase())
+                                  : [...draft.inactiveCompanies, name],
+                              });
+                            }}
+                          >
+                            {draft.inactiveCompanies.some(
+                              (item) => item.trim().toLowerCase() === value.trim().toLowerCase(),
+                            )
+                              ? "غير نشطة — تفعيل"
+                              : "نشطة — إيقاف"}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="icon-plain danger"

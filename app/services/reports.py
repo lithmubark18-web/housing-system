@@ -16,6 +16,11 @@ from app.services.common import (
     percent,
     today,
 )
+from app.core.housing_scope import (
+    _company_key,
+    exclude_inactive_company_residents,
+    inactive_company_keys,
+)
 from app.services.contractor_requests import STAGE_LABELS, pending_counts
 from app.services.housing import (
     contractor_occupied,
@@ -30,7 +35,11 @@ from app.services.housing import beds_for_contractor, contractor_by_id
 
 
 def _housing_residents(data: dict[str, Any]) -> list[dict[str, Any]]:
-    return [r for r in data.get("residents", []) if is_housing_service(r)]
+    return [
+        r
+        for r in exclude_inactive_company_residents(data, data.get("residents", []))
+        if is_housing_service(r)
+    ]
 
 
 def _group_stats(
@@ -64,7 +73,7 @@ def _group_stats(
 
 def dashboard(data: dict[str, Any], on: date | None = None) -> dict[str, Any]:
     on = on or today()
-    residents = data.get("residents", [])
+    residents = exclude_inactive_company_residents(data, data.get("residents", []))
     housing = _housing_residents(data)
     beds = data.get("beds", [])
     used = used_bed_ids(data)
@@ -75,7 +84,12 @@ def dashboard(data: dict[str, Any], on: date | None = None) -> dict[str, Any]:
     unassigned = len([r for r in housing if not r.get("bedId")])
     on_duty = len([r for r in housing if duty_status(r, on) == "مداوم"])
     duty_leave = len([r for r in housing if duty_status(r, on) == "إجازة"])
-    contractors = data.get("contractors", [])
+    inactive_keys = inactive_company_keys(data)
+    contractors = [
+        c
+        for c in data.get("contractors", [])
+        if _company_key(c.get("name")) not in inactive_keys
+    ]
     contractor_capacity_total = sum(int_value(c.get("bedQuota")) for c in contractors)
     contractor_occupied_total = sum(contractor_occupied(data, c.get("id")) for c in contractors)
     building_rows = buildings_tree(data)
@@ -307,7 +321,7 @@ def duty_report(data: dict[str, Any], on: date | None = None) -> dict[str, Any]:
 def employees_rows(data: dict[str, Any], on: date | None = None) -> list[list[Any]]:
     on = on or today()
     rows = []
-    for resident in data.get("residents", []):
+    for resident in exclude_inactive_company_residents(data, data.get("residents", [])):
         item = resident_payload(data, resident, on)
         rows.append([
             item.get("employeeCode"), item.get("cardNumber"), item.get("name"),

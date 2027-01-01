@@ -357,6 +357,7 @@ export type Settings = {
     originalHousings?: string[];
     serviceTypes?: string[];
     transportTypes?: string[];
+    inactiveCompanies?: string[];
   };
 };
 

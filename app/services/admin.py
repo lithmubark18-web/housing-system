@@ -539,6 +539,7 @@ def update_settings(data: dict[str, Any], payload: dict[str, Any], actor: dict[s
             for sub_key in (
                 "companies", "departments", "jobTitles", "dutyTypes",
                 "shiftTables", "originalHousings", "serviceTypes", "transportTypes",
+                "inactiveCompanies",
             ):
                 if sub_key in incoming:
                     lookups[sub_key] = _clean_name_list(incoming.get(sub_key), limit=300, max_len=100)

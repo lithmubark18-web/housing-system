@@ -141,8 +141,13 @@ def contractor_stats(data: dict[str, Any], contractor: dict[str, Any]) -> dict[s
 
 
 def contractors_report_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
+    from app.core.housing_scope import _company_key, inactive_company_keys
+
+    inactive_keys = inactive_company_keys(data)
     rows: list[dict[str, Any]] = []
     for contractor in data.get("contractors", []):
+        if _company_key(contractor.get("name")) in inactive_keys:
+            continue
         stats = contractor_stats(data, contractor)
         rows.append({
             "id": contractor.get("id"),

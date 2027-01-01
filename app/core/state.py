@@ -96,6 +96,7 @@ LOOKUP_KEYS: tuple[str, ...] = (
     "originalHousings",
     "serviceTypes",
     "transportTypes",
+    "inactiveCompanies",
 )
 
 
@@ -132,6 +133,8 @@ def _derive_lookups(data: dict[str, Any]) -> dict[str, list[str]]:
         "originalHousings": _distinct_clean([r.get("originalHousing") for r in residents]),
         "serviceTypes": _distinct_clean([r.get("serviceType") for r in residents]),
         "transportTypes": _distinct_clean([r.get("transportType") for r in residents]),
+        # الشركات غير النشطة تُضبط يدوياً من الإعدادات ولا تُشتق من البيانات.
+        "inactiveCompanies": [],
     }
 
 

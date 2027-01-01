@@ -240,6 +240,35 @@ def _company_key(value: Any) -> str:
     return " ".join(_unify_arabic(_normalize_text(value)).split())
 
 
+def inactive_company_keys(data: dict[str, Any]) -> set[str]:
+    """مفاتيح الشركات غير النشطة من الإعدادات (تُستبعد من التقارير والملخصات)."""
+    settings = data.get("settings") if isinstance(data.get("settings"), dict) else {}
+    lookups = settings.get("lookups") if isinstance(settings.get("lookups"), dict) else {}
+    raw = lookups.get("inactiveCompanies") if isinstance(lookups, dict) else []
+    if not isinstance(raw, list):
+        return set()
+    return {_company_key(item) for item in raw if str(item or "").strip()}
+
+
+def exclude_inactive_company_residents(
+    data: dict[str, Any],
+    residents: Any,
+) -> list[dict[str, Any]]:
+    """إزالة سكان الشركات غير النشطة من قوائم التقارير والملخصات فقط.
+
+    لا تُحذف السجلات ولا تتأثر إدارتها من تبويب السكان؛ العاملون بهذه الشركات
+    يبقون في البيانات، ويظهرون مجدداً فور إعادة تفعيل الشركة من الإعدادات.
+    """
+    keys = inactive_company_keys(data)
+    if not keys:
+        return list(residents or [])
+    return [
+        resident
+        for resident in (residents or [])
+        if _company_key(resident.get("company") or resident.get("contractorName")) not in keys
+    ]
+
+
 def _department_key(value: Any) -> str:
     """مفتاح مطابقة الإدارة: يتجاهل اختلاف الحروف وبادئة «إدارة»."""
     text = " ".join(_unify_arabic(_normalize_text(value)).split())

@@ -9,10 +9,12 @@ from app.core.permissions import effective_permissions
 from app.core.state import store
 from app.core.housing_scope import scoped_data
 from app.core.housing_scope import (
+    _company_key,
     _department_key,
     _role_scoped_data,
     department_scope_keys,
     ensure_monitor_contractor_scope,
+    inactive_company_keys,
     is_housing_monitor,
     monitor_bed_matches,
 )
@@ -75,12 +77,15 @@ def entities_directory(
     residents = data.get("residents", []) or []
     buildings_by_id = {str(b.get("id")): clean_str(b.get("name")) for b in data.get("buildings", []) if isinstance(b, dict)}
 
+    inactive_keys = inactive_company_keys(data)
     companies_map: dict[str, dict[str, Any]] = {}
     for resident in residents:
         if not isinstance(resident, dict):
             continue
         company = clean_str(resident.get("company")) or clean_str(resident.get("contractorName"))
         if not company or company in {"غير محدد", "زائر", "غير مسكن"}:
+            continue
+        if _company_key(company) in inactive_keys:
             continue
         entry = companies_map.setdefault(company, {
             "name": company,

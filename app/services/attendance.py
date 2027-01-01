@@ -17,7 +17,11 @@ from datetime import timedelta
 from typing import Any
 
 from app.core.permissions import effective_permissions
-from app.core.housing_scope import department_company_scope, department_manager_scope
+from app.core.housing_scope import (
+    department_company_scope,
+    department_manager_scope,
+    exclude_inactive_company_residents,
+)
 from app.services.common import (
     ServiceError,
     add_audit,
@@ -114,13 +118,19 @@ def can_manage_attendance(user: dict[str, Any], roles: Any) -> bool:
 
 
 def attendance_residents(data: dict[str, Any], user: dict[str, Any]) -> list[dict[str, Any]]:
-    """العمال المرئيون للمستخدم — `data` يجب أن تكون نسخة مقيّدة عبر scoped_data."""
+    """العمال المرئيون للمستخدم — `data` يجب أن تكون نسخة مقيّدة عبر scoped_data.
+
+    شركات الإعدادات غير النشطة تُستبعد من التحضير وملخصاته (تبقى سجلاتهم محفوظة).
+    """
     roles = data.get("roles", [])
     if is_staff(user, roles):
-        return list(data.get("residents", []))
+        return exclude_inactive_company_residents(data, list(data.get("residents", [])))
     perms = set(effective_permissions(user, roles))
     if "contractor.portal" in perms and user.get("contractorId"):
-        return residents_for_contractor(data, user.get("contractorId"))
+        return exclude_inactive_company_residents(
+            data,
+            residents_for_contractor(data, user.get("contractorId")),
+        )
     return []
 
 

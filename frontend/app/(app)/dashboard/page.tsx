@@ -35,7 +35,18 @@ export default function DashboardPage() {
 
   const model = useMemo(() => {
     if (!data) return null;
-    const residents = housingResidents(data.residents || []);
+    const inactiveKeys = new Set(
+      (data.settings?.lookups?.inactiveCompanies || []).map((name) =>
+        name.trim().toLowerCase().replace(/[أإآ]/g, "ا").replace(/ة/g, "ه"),
+      ),
+    );
+    const visibleResidents = (data.residents || []).filter(
+      (resident) =>
+        !inactiveKeys.has(
+          (resident.company || "").trim().toLowerCase().replace(/[أإآ]/g, "ا").replace(/ة/g, "ه"),
+        ),
+    );
+    const residents = housingResidents(visibleResidents);
     const attendance = attendanceSummary(residents);
     const occupancy = occupancySummary(data.tree || [], data.beds || []);
     const contractors = contractorUsage(data.contractors || []);
