@@ -142,6 +142,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         redirectToLogin();
         return false;
       }
+      // بذر فوري من النسخة المحفوظة عند أول تحميل: تظهر الواجهة الرئيسية
+      // مباشرة من آخر بيانات معروفة بدل وميض الدخول/التحميل، ثم تُحدَّث من الخادم.
+      if (!dataRef.current) {
+        const seedSession = loadLocalSession();
+        const seedCached = getCachedSnapshot(seedSession?.id);
+        if (seedCached?.bootstrap && seedSession) {
+          applyBootstrap(seedCached.bootstrap, true);
+        } else {
+          const seedStored = getStoredUser();
+          if (seedStored) setUserState(seedStored);
+        }
+      }
       inflight.current = true;
       if (!silent) setLoading(true);
       try {
@@ -163,7 +175,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         setError(err instanceof Error ? err.message : "تعذر تحميل البيانات");
         const stored = getStoredUser();
-        if (!stored) redirectToLogin();
+        if (stored) {
+          // فشل عابر (خادم نائم/بطء): أبقِ المستخدم المعروف ظاهراً ولا توجّه
+          // لشاشة الدخول — التوجيه هنا مع إعادة توجيه الدخول التلقائية يخلق
+          // حلقة وميض بين الشاشتين حتى ينجح تحميل لاحق.
+          setUserState(stored);
+          setOffline(true);
+          offlineRef.current = true;
+        } else {
+          redirectToLogin();
+        }
         return false;
       } finally {
         inflight.current = false;

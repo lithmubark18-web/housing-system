@@ -39,10 +39,37 @@ export default function LoginPage() {
   const [checking, setChecking] = useState(true);
   const [online, setOnline] = useState(true);
 
-  const goHome = (user: OfflineUser) => {
+  const goHome = (user: OfflineUser, manual = false) => {
+    if (manual) {
+      try {
+        window.sessionStorage.removeItem("hs_auto_home_redirect");
+      } catch {
+        /* تجاهل */
+      }
+    }
     const target = user.mustChangePassword ? "/change-password" : homeForRole(user);
     window.location.assign(routePath(target));
   };
+
+  // كاسر حلقة التوجيه: إن عادت شاشة الدخول بعد توجيه تلقائي مرتين خلال 30 ثانية
+  // (جلسة غير مستقرة/خادم لا يستجيب) نتوقف هنا ونعرض النموذج بشكل ثابت.
+  function claimAutoRedirect(): boolean {
+    try {
+      const now = Date.now();
+      const raw = window.sessionStorage.getItem("hs_auto_home_redirect");
+      const state = raw ? (JSON.parse(raw) as { count: number; at: number }) : null;
+      if (state && now - state.at < 30000 && state.count >= 2) {
+        window.sessionStorage.removeItem("hs_auto_home_redirect");
+        return false;
+      }
+      const next =
+        state && now - state.at < 30000 ? { count: state.count + 1, at: now } : { count: 1, at: now };
+      window.sessionStorage.setItem("hs_auto_home_redirect", JSON.stringify(next));
+      return true;
+    } catch {
+      return true;
+    }
+  }
 
   useEffect(() => {
     setOnline(isOnline());
@@ -57,9 +84,19 @@ export default function LoginPage() {
     const cached = getCachedSnapshot(session?.id);
 
     if (token && stored) {
-      goHome(stored as unknown as OfflineUser);
+      if (claimAutoRedirect()) {
+        goHome(stored as unknown as OfflineUser);
+      } else {
+        setChecking(false);
+        setError("تعذر استقرار الجلسة تلقائياً — سجّل الدخول من جديد");
+      }
     } else if (session && cached) {
-      goHome(session);
+      if (claimAutoRedirect()) {
+        goHome(session);
+      } else {
+        setChecking(false);
+        setError("تعذر استقرار الجلسة تلقائياً — سجّل الدخول من جديد");
+      }
     } else {
       setChecking(false);
     }
@@ -90,7 +127,7 @@ export default function LoginPage() {
           setNotice("يمكنك ضبط رمز PIN للدخول دون إنترنت على هذا الجهاز (اختياري) — أو تخطَّه الآن.");
           return;
         }
-        goHome(result.user);
+        goHome(result.user, true);
         return;
       }
 
@@ -150,7 +187,7 @@ export default function LoginPage() {
       await setLocalPin(pins[0], pending.username);
       // حفظ الجلسة المحلية فوراً حتى يعمل الدخول دون إنترنت بعد أول دخول ناجح.
       storeLocalSession(pending);
-      goHome(pending);
+      goHome(pending, true);
       return;
     }
     if (phase === "verify_pin") {
@@ -162,7 +199,7 @@ export default function LoginPage() {
         return;
       }
       storeLocalSession(pending);
-      goHome(pending);
+      goHome(pending, true);
     }
   }
 
@@ -299,7 +336,7 @@ export default function LoginPage() {
                       setPinSkip(pending.username);
                       storeLocalSession(pending);
                     }
-                    goHome(pending!);
+                    goHome(pending!, true);
                     return;
                   }
                   setPhase("signin");

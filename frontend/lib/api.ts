@@ -80,6 +80,7 @@ export function clearSession() {
 }
 
 let signedOut = false;
+let signOutRedirecting = false;
 
 export function logoutLocal() {
   signedOut = true;
@@ -448,7 +449,16 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     if (res.status === 401 && path !== "/api/auth/login") {
       signedOut = true;
       clearSession();
-      if (typeof window !== "undefined" && !window.location.pathname.startsWith("/change-password")) {
+      // توجيه واحد فقط، ولا توجيه أصلاً إذا كنا في شاشة الدخول نفسها:
+      // التوجيه المتكرر مع إعادة توجيه الدخول التلقائية يسبب وميضاً متسلسلاً.
+      if (
+        typeof window !== "undefined" &&
+        !signOutRedirecting &&
+        window.location.pathname !== "/" &&
+        !window.location.pathname.endsWith("/index.html") &&
+        !window.location.pathname.startsWith("/change-password")
+      ) {
+        signOutRedirecting = true;
         window.location.assign("/");
       }
     }
