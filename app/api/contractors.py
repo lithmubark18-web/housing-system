@@ -9,6 +9,9 @@ from app.core.permissions import effective_permissions
 from app.core.state import store
 from app.core.housing_scope import scoped_data
 from app.core.housing_scope import (
+    _department_key,
+    _role_scoped_data,
+    department_scope_keys,
     ensure_monitor_contractor_scope,
     is_housing_monitor,
     monitor_bed_matches,
@@ -22,7 +25,7 @@ from app.services.admin import (
     unlink_resident,
     update_contractor,
 )
-from app.services.common import ServiceError, clean_str, paged
+from app.services.common import ServiceError, clean_str, now_iso, paged
 from app.services.contractor_requests import request_payload
 from app.services.housing import (
     building_by_id,
@@ -50,12 +53,116 @@ def _guard_department(data: dict[str, Any], user: dict[str, Any], contractor_id:
     """مدير الإدارة (بلا صلاحية إدارة المتعهدين) محصور بمتعهدَي إدارته — حتى الضغط المفرد."""
     if "contractors.manage" in set(effective_permissions(user, data.get("roles", []))):
         return
-    user_dept = clean_str(user.get("department"))
-    if not user_dept:
+    dept_keys = department_scope_keys(user, data.get("roles"))
+    if dept_keys is None:
         return
     contractor = contractor_by_id(data, contractor_id)
-    if contractor and clean_str(contractor.get("department")) != user_dept:
+    if contractor and _department_key(contractor.get("department")) not in dept_keys:
         raise HTTPException(status_code=404, detail="المتعهد غير موجود ضمن نطاق إدارتك")
+
+
+@router.get("/directory")
+def entities_directory(
+    user: dict[str, Any] = Depends(require_any_permission("contractors.view", "contractors.manage", "reports.view")),
+):
+    """دليل الجهات: جميع الشركات (من السكان) والمتعهدين والمقاولين مع إحصاءاتهم.
+
+    يُستخدم عبر نطاق الأدوار فقط (دون فلترة البوابات) حتى تظهر كل الجهات
+    للمخوّل لهم، مع بقاء مديري الإدارات محصورين بإداراتهم المتعددة.
+    """
+    raw = store.read()
+    data = _role_scoped_data(raw, user)
+    residents = data.get("residents", []) or []
+    buildings_by_id = {str(b.get("id")): clean_str(b.get("name")) for b in data.get("buildings", []) if isinstance(b, dict)}
+
+    companies_map: dict[str, dict[str, Any]] = {}
+    for resident in residents:
+        if not isinstance(resident, dict):
+            continue
+        company = clean_str(resident.get("company")) or clean_str(resident.get("contractorName"))
+        if not company or company in {"غير محدد", "زائر", "غير مسكن"}:
+            continue
+        entry = companies_map.setdefault(company, {
+            "name": company,
+            "workerCount": 0,
+            "housedCount": 0,
+            "bedCount": 0,
+            "departments": {},
+            "buildings": {},
+        })
+        entry["workerCount"] += 1
+        has_housing = bool(resident.get("bedId") or resident.get("roomId") or resident.get("buildingId"))
+        if has_housing:
+            entry["housedCount"] += 1
+        if resident.get("bedId"):
+            entry["bedCount"] += 1
+        department = clean_str(resident.get("department"))
+        if department:
+            entry["departments"][department] = entry["departments"].get(department, 0) + 1
+        building_name = buildings_by_id.get(str(resident.get("buildingId") or "")) or clean_str(resident.get("buildingName"))
+        if building_name:
+            entry["buildings"][building_name] = entry["buildings"].get(building_name, 0) + 1
+
+    companies = []
+    for entry in companies_map.values():
+        departments = [
+            {"name": name, "count": count}
+            for name, count in sorted(entry["departments"].items(), key=lambda item: -item[1])
+        ]
+        building_rows = [
+            {"name": name, "count": count}
+            for name, count in sorted(entry["buildings"].items(), key=lambda item: -item[1])
+        ]
+        companies.append({
+            "name": entry["name"],
+            "workerCount": entry["workerCount"],
+            "housedCount": entry["housedCount"],
+            "unhousedCount": entry["workerCount"] - entry["housedCount"],
+            "bedCount": entry["bedCount"],
+            "departments": departments,
+            "buildings": building_rows,
+        })
+    companies.sort(key=lambda item: (-item["workerCount"], item["name"]))
+
+    contractors = [contractor_payload(data, c) for c in data.get("contractors", []) if isinstance(c, dict)]
+    contractor_rows = []
+    subcontractor_count = 0
+    contractor_count = 0
+    for contractor in contractors:
+        kind_text = f"{clean_str(contractor.get('contractorType'))} {clean_str(contractor.get('type'))}"
+        is_subcontractor = "مقاول" in kind_text
+        if is_subcontractor:
+            subcontractor_count += 1
+        else:
+            contractor_count += 1
+        stats = contractor.get("stats") or {}
+        contractor_rows.append({
+            "id": contractor.get("id"),
+            "name": clean_str(contractor.get("name")),
+            "type": clean_str(contractor.get("contractorType")) or clean_str(contractor.get("type")),
+            "kind": "subcontractor" if is_subcontractor else "contractor",
+            "department": clean_str(contractor.get("department")),
+            "status": contractor.get("status", "active"),
+            "contactPhone": clean_str(contractor.get("contactPhone")),
+            "contactEmail": clean_str(contractor.get("contactEmail")),
+            "workerCount": int(stats.get("workerCount") or 0),
+            "capacity": int(stats.get("capacity") or 0),
+            "buildingNames": contractor.get("buildingNames") or [],
+        })
+    contractor_rows.sort(key=lambda item: (-item["workerCount"], item["name"]))
+
+    return {
+        "companies": companies,
+        "contractors": contractor_rows,
+        "totals": {
+            "companies": len(companies),
+            "contractors": contractor_count,
+            "subcontractors": subcontractor_count,
+            "workers": len(residents),
+            "housedWorkers": sum(1 for r in residents if isinstance(r, dict) and (r.get("bedId") or r.get("roomId") or r.get("buildingId"))),
+        },
+        "generatedAt": now_iso(),
+    }
 
 
 @router.get("")
@@ -69,9 +176,9 @@ def list_contractors(
     data = scoped_data(store.read(), user)
     rows = [contractor_payload(data, c) for c in data.get("contractors", [])]
     # مدير الإدارة (صلاحية عرض دون إدارة) يرى متعهدَي إدارته فقط.
-    user_dept = clean_str(user.get("department"))
-    if user_dept and "contractors.manage" not in set(effective_permissions(user, data.get("roles", []))):
-        rows = [r for r in rows if clean_str(r.get("department")) == user_dept]
+    dept_keys = department_scope_keys(user, data.get("roles"))
+    if dept_keys is not None and "contractors.manage" not in set(effective_permissions(user, data.get("roles", []))):
+        rows = [r for r in rows if _department_key(r.get("department")) in dept_keys]
     if status:
         rows = [r for r in rows if clean_str(r.get("status")) == status]
     if q:

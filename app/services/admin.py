@@ -83,9 +83,23 @@ DEPT_ATTENDANCE_ROLE = "r_dept_attendance"
 
 
 def _require_attendance_department(role_id: str, department: Any) -> None:
-    """مسؤول تحضير الإدارة يجب ربطه بإدارة محددة حتى لا يرى عمال كل الإدارات."""
-    if role_id == DEPT_ATTENDANCE_ROLE and not clean_str(department):
+    """مسؤول تحضير الإدارة يجب ربطه بإدارة محددة (أو أكثر) حتى لا يرى عمال كل الإدارات."""
+    if role_id != DEPT_ATTENDANCE_ROLE:
+        return
+    if isinstance(department, (list, tuple, set)):
+        if not any(clean_str(item) for item in department):
+            raise ServiceError("يرجى تحديد الإدارة لمسؤول تحضير الإدارة")
+    elif not clean_str(department):
         raise ServiceError("يرجى تحديد الإدارة لمسؤول تحضير الإدارة")
+
+
+def _scope_name_list(payload: dict[str, Any], plural_key: str, singular_key: str) -> list[str]:
+    """يقرأ قائمة الأسماء المتعددة مع الرجوع للحقل المفرد القديم."""
+    values = _clean_name_list(payload.get(plural_key))
+    if values:
+        return values
+    single = clean_str(payload.get(singular_key))
+    return [single] if single else []
 
 
 def _username_taken(data: dict[str, Any], username: str, except_id: str | None = None) -> bool:
@@ -124,10 +138,13 @@ def create_user(data: dict[str, Any], payload: dict[str, Any], actor: dict[str, 
     contractor = contractor_by_id(data, contractor_id) if contractor_id else None
     if role_id == "r_contractor" and not contractor:
         raise ServiceError("يجب ربط حساب المتعهد بمتعهد موجود")
-    _require_attendance_department(
-        role_id,
-        (contractor or {}).get("department") if contractor else payload.get("department"),
-    )
+    if contractor:
+        department_names = [clean_str(contractor.get("department"))] if clean_str(contractor.get("department")) else []
+        company_names: list[str] = []
+    else:
+        department_names = _scope_name_list(payload, "departments", "department")
+        company_names = _scope_name_list(payload, "companyNames", "companyName")
+    _require_attendance_department(role_id, department_names)
     user = {
         "id": new_id("u_"),
         "name": name,
@@ -139,13 +156,11 @@ def create_user(data: dict[str, Any], payload: dict[str, Any], actor: dict[str, 
         "phone": clean_str(payload.get("phone")),
         "contractorId": contractor.get("id") if contractor else None,
         "contractorName": clean_str((contractor or {}).get("name")),
-        "companyName": clean_str(payload.get("companyName")),
+        "companyName": company_names[0] if company_names else "",
+        "companyNames": company_names,
         # إدارة حساب المتعهد تُشتق دائماً من سجل المتعهد المرتبط به ولا تُقبل يدوياً.
-        "department": (
-            clean_str((contractor or {}).get("department"))
-            if contractor
-            else clean_str(payload.get("department"))
-        ),
+        "department": department_names[0] if department_names else "",
+        "departments": department_names,
         "permissionIds": [],
         "isActive": payload.get("isActive", True) is not False,
         "mustChangePassword": bool(payload.get("mustChangePassword")),
@@ -169,13 +184,13 @@ def update_user(data: dict[str, Any], user: dict[str, Any], payload: dict[str, A
         contractor_by_id(data, prospective_contractor_id) if prospective_contractor_id else None
     )
     if prospective_contractor is not None:
-        prospective_department = (prospective_contractor.get("department"))
-    elif "department" in payload:
-        prospective_department = payload.get("department")
+        prospective_departments = [prospective_contractor.get("department")]
+    elif "departments" in payload or "department" in payload:
+        prospective_departments = _scope_name_list(payload, "departments", "department")
     else:
-        prospective_department = user.get("department")
+        prospective_departments = user.get("departments") or [user.get("department")]
     if prospective_role == DEPT_ATTENDANCE_ROLE:
-        _require_attendance_department(prospective_role, prospective_department)
+        _require_attendance_department(prospective_role, prospective_departments)
     if "name" in payload:
         if not clean_str(payload.get("name")):
             raise ServiceError("يرجى إدخال الاسم")
@@ -212,17 +227,23 @@ def update_user(data: dict[str, Any], user: dict[str, Any], payload: dict[str, A
         user["contractorName"] = clean_str((contractor or {}).get("name"))
     if "phone" in payload:
         user["phone"] = clean_str(payload.get("phone"))
-    if "companyName" in payload:
-        user["companyName"] = clean_str(payload.get("companyName"))
+    if "companyNames" in payload or "companyName" in payload:
+        company_names = _scope_name_list(payload, "companyNames", "companyName")
+        user["companyNames"] = company_names
+        user["companyName"] = company_names[0] if company_names else ""
     linked = contractor_by_id(data, user.get("contractorId")) if user.get("contractorId") else None
     if str(user.get("roleId") or "") == "r_contractor" and not linked:
         raise ServiceError("يجب ربط حساب المتعهد بمتعهد موجود")
     if linked is not None:
         # إدارة حساب المتعهد تُشتق من سجل المتعهد دائماً، وأي قيمة مرسلة يدوياً تُتجاهل.
-        user["department"] = clean_str(linked.get("department"))
+        linked_department = clean_str(linked.get("department"))
+        user["department"] = linked_department
+        user["departments"] = [linked_department] if linked_department else []
         user["contractorName"] = clean_str(linked.get("name"))
-    elif "department" in payload:
-        user["department"] = clean_str(payload.get("department"))
+    elif "departments" in payload or "department" in payload:
+        department_names = _scope_name_list(payload, "departments", "department")
+        user["departments"] = department_names
+        user["department"] = department_names[0] if department_names else ""
     if "isActive" in payload:
         active = payload.get("isActive") is not False
         if str(user.get("id")) == actor_id and not active:
@@ -460,7 +481,29 @@ SETTING_KEYS = {
     "orgName", "orgSubtitle", "buildingLabel", "defaultPageSize",
     "lowVacancyThreshold", "notifyOnRequestStage", "notifyOnLowVacancy",
     "requireEmployeeCode", "minWorkerAge", "maxWorkerAge", "smsTemplates", "portals",
+    "attendanceShifts", "lookups",
 }
+
+
+def _clean_name_list(value: Any, limit: int = 50, max_len: int = 80) -> list[str]:
+    """توحيد قائمة أسماء (شركات/إدارات/ورديات): إزالة الفارغ والتكرار مع الحفاظ على الترتيب."""
+    if value is None:
+        return []
+    raw = value if isinstance(value, (list, tuple, set)) else [value]
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        text = clean_str(item)[:max_len]
+        if not text:
+            continue
+        key = text.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(text)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def update_settings(data: dict[str, Any], payload: dict[str, Any], actor: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -485,6 +528,20 @@ def update_settings(data: dict[str, Any], payload: dict[str, Any], actor: dict[s
             for portal_key in ("guests", "employees", "contractors", "subcontractors"):
                 if portal_key in incoming:
                     portals[portal_key] = incoming.get(portal_key) is not False
+        elif key == "attendanceShifts":
+            shifts = _clean_name_list(value, limit=30, max_len=60)
+            if not shifts:
+                raise ServiceError("يجب إبقاء وردية واحدة على الأقل")
+            settings["attendanceShifts"] = shifts
+        elif key == "lookups":
+            incoming = value if isinstance(value, dict) else {}
+            lookups = settings.setdefault("lookups", {})
+            for sub_key in (
+                "companies", "departments", "jobTitles", "dutyTypes",
+                "shiftTables", "originalHousings", "serviceTypes", "transportTypes",
+            ):
+                if sub_key in incoming:
+                    lookups[sub_key] = _clean_name_list(incoming.get(sub_key), limit=300, max_len=100)
         else:
             settings[key] = clean_str(value)
     if isinstance(payload.get("features"), dict):

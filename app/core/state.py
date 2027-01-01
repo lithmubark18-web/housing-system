@@ -77,7 +77,62 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "bulkImport": True,
         "contractorPortal": True,
     },
+    # خيارات الورديات في التحضير اليومي — يديرها مدير النظام إضافة/تعديل/حذف.
+    "attendanceShifts": [
+        "الوردية الأولى",
+        "الوردية الثانية",
+        "الوردية الثالثة",
+    ],
+    # قوائم منسدلة لنموذج الموظف تُشتق في normalize_state من البيانات الحالية
+    # عند غياب مفتاحها، ويديرها مدير النظام إضافة/تعديل/حذف من الإعدادات.
 }
+
+LOOKUP_KEYS: tuple[str, ...] = (
+    "companies",
+    "departments",
+    "jobTitles",
+    "dutyTypes",
+    "shiftTables",
+    "originalHousings",
+    "serviceTypes",
+    "transportTypes",
+)
+
+
+def _distinct_clean(values: Any, limit: int = 500) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in values or []:
+        text = str(item or "").strip()
+        if not text or text == "غير محدد":
+            continue
+        key = text.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(text)
+    out.sort()
+    return out[:limit]
+
+
+def _derive_lookups(data: dict[str, Any]) -> dict[str, list[str]]:
+    """اشتقاق قوائم النماذج المنسدلة من البيانات الحالية عند غياب إعداداتها."""
+    residents = [r for r in data.get("residents", []) if isinstance(r, dict)]
+    contractors = [c for c in data.get("contractors", []) if isinstance(c, dict)]
+    return {
+        "companies": _distinct_clean([r.get("company") for r in residents] + [c.get("name") for c in contractors]),
+        "departments": _distinct_clean(
+            [r.get("department") for r in residents]
+            + [c.get("department") for c in contractors]
+            + list(CONTRACTOR_DEPARTMENTS)
+        ),
+        "jobTitles": _distinct_clean([r.get("jobTitle") for r in residents]),
+        "dutyTypes": _distinct_clean([r.get("shift") for r in residents]),
+        "shiftTables": _distinct_clean([r.get("shiftTable") for r in residents]),
+        "originalHousings": _distinct_clean([r.get("originalHousing") for r in residents]),
+        "serviceTypes": _distinct_clean([r.get("serviceType") for r in residents]),
+        "transportTypes": _distinct_clean([r.get("transportType") for r in residents]),
+    }
 
 
 def now_iso() -> str:
@@ -192,6 +247,18 @@ def _normalize_users(data: dict[str, Any]) -> bool:
             changed = True
         if not isinstance(user.get("permissionIds"), list):
             user["permissionIds"] = []
+            changed = True
+        # حقول النطاق المتعدد (شركات/إدارات) مع إبقاء الحقل المفرد مرآة للقيمة الأولى
+        # حتى تعمل نسخ التطبيق القديمة والمنطق المعتمد على القيمة المفردة.
+        company_list = user.get("companyNames")
+        if not isinstance(company_list, list) or not all(isinstance(x, str) and x.strip() for x in company_list):
+            single = str(user.get("companyName") or "").strip()
+            user["companyNames"] = [single] if single else []
+            changed = True
+        dept_list = user.get("departments")
+        if not isinstance(dept_list, list) or not all(isinstance(x, str) and x.strip() for x in dept_list):
+            single = str(user.get("department") or "").strip()
+            user["departments"] = [single] if single else []
             changed = True
     return changed
 
@@ -339,6 +406,18 @@ def normalize_state(data: dict[str, Any]) -> bool:
                 if not isinstance(portals.get(key), bool):
                     portals[key] = value
                     changed = True
+    lookups = data["settings"].get("lookups")
+    if not isinstance(lookups, dict):
+        lookups = {}
+        data["settings"]["lookups"] = lookups
+        changed = True
+    derived_lookups: dict[str, list[str]] | None = None
+    for lookup_key in LOOKUP_KEYS:
+        if not isinstance(lookups.get(lookup_key), list):
+            if derived_lookups is None:
+                derived_lookups = _derive_lookups(data)
+            lookups[lookup_key] = derived_lookups.get(lookup_key, [])
+            changed = True
     if data.pop("tokens", None) is not None:
         changed = True
     revision = data.get("stateRevision")

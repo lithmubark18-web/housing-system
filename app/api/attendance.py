@@ -50,7 +50,7 @@ def export_attendance(
     result = attendance_payload(data, user, date, q)
     headers = [
         "التاريخ", "الاسم", "الكود", "الشركة/المتعهد", "الإدارة", "الموقع",
-        "السكن الأصلي", "الدوام الدوري", "الحالة", "ملاحظة", "سجّله", "وقت التسجيل",
+        "السكن الأصلي", "الدوام الدوري", "الوردية", "الحالة", "ملاحظة", "سجّله", "وقت التسجيل",
     ]
     rows = [
         [
@@ -62,6 +62,7 @@ def export_attendance(
             row.get("location"),
             row.get("homeLocation"),
             row.get("dutyStatus"),
+            row.get("shift"),
             row.get("status"),
             row.get("note"),
             row.get("markedBy"),

@@ -279,13 +279,60 @@ def department_company_scope(user: dict[str, Any], roles: Any = None) -> str:
     مستخدم تحضير الإدارة يُربط بشركة وإدارة؛ عند تحديد الشركة يرى عمال تلك
     الشركة في إدارته فقط. مدير الإدارة يبقى على نطاق الإدارة دون تقييد بشركة.
     """
+    keys = company_scope_keys(user, roles)
+    return next(iter(keys), "")
+
+
+def _scope_clean(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def department_scope_keys(user: dict[str, Any], roles: Any = None) -> set[str] | None:
+    """مفاتيح الإدارات المسموح بها للمستخدم.
+
+    - None: المستخدم غير مقيّد بإدارة (مدير نظام/صلاحيات واسعة) → يرى الكل.
+    - مجموعة فارغة: مستخدم إدارة بلا إدارة محددة → إغلاق كامل (fail-closed).
+    - مجموعة غير فارغة: مفاتيح الإدارات المسموح بها (واحدة أو أكثر).
+    """
     perms = _role_permission_set(user, roles)
     role_id = str(user.get("roleId") or "").strip()
-    if role_id == "r_admin" or perms & {"admin.users", "admin.settings"}:
-        return ""
+    if role_id in {"r_admin", "r_viewer"} or perms & {"admin.users", "admin.settings"}:
+        return None
+    is_department_user = (
+        role_id in {"r_dept_manager", "r_dept_attendance"}
+        or DEPARTMENT_PERMISSION in perms
+        or "attendance.manage" in perms
+        or "attendance.view" in perms
+    )
+    if not is_department_user:
+        return None
+    if perms & BROAD_DEPARTMENT_PERMISSIONS:
+        return None
+    raw = user.get("departments")
+    names: list[Any] = []
+    if isinstance(raw, list) and any(_scope_clean(item) for item in raw):
+        names = list(raw)
+    elif _scope_clean(user.get("department")):
+        names = [user.get("department")]
+    keys = {_department_key(name) for name in names if _scope_clean(name)}
+    return keys
+
+
+def company_scope_keys(user: dict[str, Any], roles: Any = None) -> set[str]:
+    """مفاتيح الشركات المسموح بها لمستخدم التحضير (مجموعة فارغة = بلا تقييد شركة)."""
+    perms = _role_permission_set(user, roles)
+    role_id = str(user.get("roleId") or "").strip()
+    if role_id in {"r_admin", "r_viewer"} or perms & {"admin.users", "admin.settings"}:
+        return set()
     if role_id != "r_dept_attendance" and not (perms & {"attendance.manage", "attendance.view"}):
-        return ""
-    return _company_key(user.get("companyName"))
+        return set()
+    raw = user.get("companyNames")
+    names: list[Any] = []
+    if isinstance(raw, list) and any(_scope_clean(item) for item in raw):
+        names = list(raw)
+    elif _scope_clean(user.get("companyName")):
+        names = [user.get("companyName")]
+    return {_company_key(name) for name in names if _scope_clean(name)}
 
 
 def department_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
@@ -294,11 +341,10 @@ def department_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[s
     مستخدم تحضير الإدارة المرتبط بشركة يرى فقط عمال إدارته في تلك الشركة،
     ولا يرى عمال المتعهدين والمقاولين (لهم حساباتهم المرتبطة بهم).
     """
-    department = department_manager_scope(user, data.get("roles"))
-    if department is None:
+    dept_keys = department_scope_keys(user, data.get("roles"))
+    if dept_keys is None:
         return data
-    dept_key = _department_key(department)
-    company = department_company_scope(user, data.get("roles"))
+    company_keys = company_scope_keys(user, data.get("roles"))
 
     scoped = dict(data)
     list_keys = (
@@ -306,7 +352,7 @@ def department_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[s
         "contractorRequests", "guests", "requests", "rotations", "attendance",
         "attendanceRecords", "dutyRecords", "dutyLogs", "movements", "notifications", "auditLog",
     )
-    if not department:
+    if not dept_keys:
         for key in list_keys:
             if isinstance(data.get(key), list):
                 scoped[key] = []
@@ -317,19 +363,19 @@ def department_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[s
             ]
         return scoped
 
-    contractors = [] if company else [
+    contractors = [] if company_keys else [
         item for item in data.get("contractors", [])
-        if _department_key(item.get("department")) == dept_key
+        if _department_key(item.get("department")) in dept_keys
     ]
     contractor_ids = {
         str(item.get("id")) for item in contractors if item.get("id") is not None
     }
 
-    if company:
+    if company_keys:
         residents = [
             item for item in data.get("residents", [])
-            if _department_key(item.get("department")) == dept_key
-            and _company_key(item.get("company")) == company
+            if _department_key(item.get("department")) in dept_keys
+            and _company_key(item.get("company")) in company_keys
         ]
     else:
         residents = [
@@ -338,7 +384,7 @@ def department_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[s
                 item.get("contractorId") is not None
                 and str(item.get("contractorId")) in contractor_ids
             )
-            or _department_key(item.get("department")) == dept_key
+            or _department_key(item.get("department")) in dept_keys
         ]
     resident_ids = {
         str(item.get("id")) for item in residents if item.get("id") is not None
@@ -426,8 +472,8 @@ def department_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[s
             item for item in data.get("users", [])
             if str(item.get("id")) == str(user.get("id"))
             or (
-                _department_key(item.get("department")) == dept_key
-                and (not company or _company_key(item.get("companyName")) == company)
+                _department_key(item.get("department")) in dept_keys
+                and (not company_keys or _company_key(item.get("companyName")) in company_keys)
             )
         ]
 
@@ -457,7 +503,7 @@ def department_scoped_data(data: dict[str, Any], user: dict[str, Any]) -> dict[s
                 continue
             note_department = _department_key(note.get("department"))
             if note_department:
-                if note_department == dept_key:
+                if note_department in dept_keys:
                     visible.append(note)
                 continue
             # إشعارات قديمة سُجّلت قبل ربطها بالمتعهد: نطابق اسم متعهد من القسم داخل النص.

@@ -16,7 +16,6 @@ import {
   Handshake,
   LayoutDashboard,
   LogOut,
-  Menu,
   RefreshCw,
   Search,
   Settings,
@@ -25,7 +24,6 @@ import {
   UsersRound,
   Wifi,
   WifiOff,
-  X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { backendBaseUrl } from "@/lib/offlineStore";
@@ -73,6 +71,7 @@ const NAV_ITEMS: NavItem[] = [
     ],
   },
   { href: "/contractors", label: "المتعهدون", icon: Handshake, any: ["contractors.manage", "contractors.view", "housing.view"], portal: "contractors" },
+  { href: "/entities", label: "الشركات والجهات", icon: Building2, any: ["contractors.manage", "contractors.view", "reports.view"] },
   { href: "/guests", label: "بوابة الزوار", icon: UserRound, any: ["guests.view", "guests.manage"], portal: "guests" },
   { href: "/reports", label: "التقارير والتحليلات", icon: ChartColumn, permission: "reports.view" },
   { href: "/admin", label: "إدارة النظام", icon: Settings, any: ["admin.settings", "admin.backup", "audit.view"] },
@@ -91,7 +90,6 @@ const GROUP_LABELS: Record<string, string> = {
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { user, data, notifications, unread, offline, serverReachable, online, pending, syncedAt, replayNow, refresh, reload, logout, readAll, markRead } = useApp();
-  const [menuOpen, setMenuOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [clock, setClock] = useState<Date | null>(null);
   const [search, setSearch] = useState("");
@@ -160,7 +158,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    setMenuOpen(false);
     setNotificationsOpen(false);
     setSearchOpen(false);
   }, [pathname]);
@@ -268,7 +265,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="app-shell">
-      <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
+      <aside className="sidebar">
         <div className="sidebar-brand">
           <div className="brand-mini">
             <Building2 size={21} />
@@ -291,9 +288,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               <span className="brand-last-sync">{lastSyncLabel}</span>
             </span>
           </div>
-          <button type="button" className="sidebar-close" onClick={() => setMenuOpen(false)} aria-label="إغلاق القائمة">
-            <X size={18} />
-          </button>
         </div>
 
         <nav>
@@ -336,16 +330,25 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
       <main className="main-content">
         <div className="topbar">
-          <button type="button" className="menu-btn" onClick={() => setMenuOpen(true)} aria-label="القائمة">
-            <Menu size={20} />
-          </button>
-
           {clock && (
             <span className="topbar-clock" title={`${clockTime} — ${clockDate}`}>
               <Clock size={13} />
               <span className="topbar-clock-time">{clockTime}</span>
               <span className="topbar-clock-date">{clockDate}</span>
             </span>
+          )}
+
+          {user && (
+            <div className="topbar-userdate" title={`${user.name || ""} — ${roleLabel(user.roleId, user.roleName)}${clockDate ? ` — ${clockDate}` : ""}`}>
+              <span className="avatar">{(user.name || "؟").slice(0, 1)}</span>
+              <span className="topbar-userdate-body">
+                <strong>{user.name || user.username}</strong>
+                <small>
+                  {roleLabel(user.roleId, user.roleName)}
+                  {clockDate ? ` · ${clockDate}` : ""}
+                </small>
+              </span>
+            </div>
           )}
 
           {canSearch && (
@@ -514,7 +517,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           );
         })}
       </nav>
-      {menuOpen && <div className="sidebar-overlay" onClick={() => setMenuOpen(false)} />}
     </div>
   );
 }

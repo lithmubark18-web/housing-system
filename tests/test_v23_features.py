@@ -564,21 +564,28 @@ def test_attendance_admin_daily_flow(client: TestClient, admin_headers: dict[str
         page = res.json()
         assert page["date"] == day
         assert page["defaultStatus"] == "متواجد"
-        assert page["statuses"] == ["متواجد", "إجازة", "غائب", "غير موجود"]
+        assert page["statuses"] == ["متواجد", "إجازة", "غائب", "غير متواجد"]
         assert page["scope"] == "all"
         assert page["canManage"] is True
         total = page["total"]
         assert total == len(page["rows"]) == len(page["items"]) > 100
-        assert all(r["status"] == "متواجد" for r in page["rows"])
+        assert all(r["status"] in {"متواجد", "غير متواجد"} for r in page["rows"])
+        assert all(
+            r["suggestedStatus"] == ("غير متواجد" if r["dutyStatus"] == "إجازة" else "متواجد")
+            for r in page["rows"]
+        )
         assert all(
             r["marked"] is False and r["markedBy"] == "" and r["note"] == ""
             for r in page["rows"]
         )
         assert page["summary"]["marked"] == 0
-        assert page["summary"]["present"] == total
+        assert page["summary"]["present"] == sum(1 for r in page["rows"] if r["status"] == "متواجد")
         assert page["summary"]["unmarked"] == total
         assert page["byStatus"] == {
-            "متواجد": total, "إجازة": 0, "غائب": 0, "غير موجود": 0,
+            "متواجد": page["summary"]["present"],
+            "إجازة": 0,
+            "غائب": 0,
+            "غير متواجد": sum(1 for r in page["rows"] if r["status"] == "غير متواجد"),
         }
 
         non_housed = [r for r in page["rows"] if not r.get("isHoused")]
@@ -623,9 +630,9 @@ def test_attendance_admin_daily_flow(client: TestClient, admin_headers: dict[str
         sb = saved.json()
         assert sb["summary"]["marked"] == 2
         assert sb["summary"]["onLeave"] == 1
-        assert sb["summary"]["missing"] == 1
+        assert sb["summary"]["missing"] == sum(1 for r in sb["rows"] if r["status"] == "غير متواجد")
         assert sb["summary"]["absent"] == 0
-        assert sb["summary"]["present"] == total - 2
+        assert sb["summary"]["present"] == sum(1 for r in sb["rows"] if r["status"] == "متواجد")
         assert sb["summary"]["unmarked"] == total - 2
         assert sb["updatedAt"]
 
@@ -638,7 +645,7 @@ def test_attendance_admin_daily_flow(client: TestClient, admin_headers: dict[str
         assert lr["markedByUsername"] == "admin"
         assert lr["markedAt"]
         mr = rows_by_id[missing_row["residentId"]]
-        assert mr["status"] == "غير موجود"
+        assert mr["status"] == "غير متواجد"
         assert mr["note"] == "لم يحضر"
         assert mr["markedByUsername"] == "admin"
         assert mr["markedBy"] == admin["name"]
@@ -648,13 +655,13 @@ def test_attendance_admin_daily_flow(client: TestClient, admin_headers: dict[str
         assert again["summary"]["marked"] == 2
         r_again = {r["residentId"]: r for r in again["rows"]}
         assert r_again[leave_row["residentId"]]["status"] == "إجازة"
-        assert r_again[missing_row["residentId"]]["status"] == "غير موجود"
+        assert r_again[missing_row["residentId"]]["status"] == "غير متواجد"
 
         # يوم أمس بلا سجلات محفوظة
         y = client.get("/api/attendance", params={"date": yesterday}, headers=admin_headers).json()
         assert y["date"] == yesterday
         assert y["summary"]["marked"] == 0
-        assert all(r["status"] == "متواجد" and r["marked"] is False for r in y["rows"])
+        assert all(r["status"] == r["suggestedStatus"] and r["marked"] is False for r in y["rows"])
 
         # البحث
         needle = leave_row["cardNumber"] or leave_row["employeeCode"] or leave_row["name"]
@@ -707,7 +714,7 @@ def test_attendance_admin_daily_flow(client: TestClient, admin_headers: dict[str
         assert raw.startswith(b"\xef\xbb\xbf")
         text = raw.decode("utf-8-sig")
         assert day in text
-        assert "إجازة" in text and "غير موجود" in text
+        assert "إجازة" in text and "غير متواجد" in text
         assert leave_row["name"] in text
     finally:
         store.replace(before)
@@ -900,7 +907,7 @@ def test_department_attendance_user_scope(client: TestClient, admin_headers: dic
         boot = boot_res.json()
         assert boot["meta"]["role"] == "staff"
         assert "auditLog" not in boot
-        assert boot["attendanceStatuses"] == ["متواجد", "إجازة", "غائب", "غير موجود"]
+        assert boot["attendanceStatuses"] == ["متواجد", "إجازة", "غائب", "غير متواجد"]
         assert "emergencyStages" in boot and isinstance(boot["emergencyStages"], list)
         assert boot["emergency"]["mode"] == "normal"
         boot_resident_ids = {r["id"] for r in boot["residents"]}

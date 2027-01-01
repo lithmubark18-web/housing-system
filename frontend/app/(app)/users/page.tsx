@@ -38,6 +38,7 @@ import {
   Field,
   Loader,
   Modal,
+  MultiSelect,
   PageHead,
   SearchInput,
   Select,
@@ -69,7 +70,9 @@ const EMPTY_USER = {
   phone: "",
   contractorId: "",
   companyName: "",
+  companyNames: [] as string[],
   department: "",
+  departments: [] as string[],
   housingType: "",
   isActive: true,
   mustChangePassword: false,
@@ -183,8 +186,11 @@ export default function UsersPage() {
       if (!seen.has(name)) seen.set(name, name);
     }
     for (const account of data?.users || []) {
-      const name = (account.companyName || "").trim();
-      if (name && !seen.has(name)) seen.set(name, name);
+      const names = [...(account.companyNames || []), account.companyName || ""];
+      for (const rawName of names) {
+        const name = rawName.trim();
+        if (name && !seen.has(name)) seen.set(name, name);
+      }
     }
     return Array.from(seen, ([value, label]) => ({ value, label }));
   }, [data]);
@@ -206,26 +212,35 @@ export default function UsersPage() {
     }
     return map;
   }, [data]);
-  const companyDepartmentOptions = useMemo(() => {
-    const groups = departmentsByCompany.get(userDraft.companyName.trim());
-    if (!groups) return [];
-    return Array.from(groups.values())
+  const attendanceDepartmentOptions = useMemo(() => {
+    const merged = new Map<string, { label: string; count: number }>();
+    for (const company of userDraft.companyNames) {
+      const groups = departmentsByCompany.get(company.trim());
+      if (!groups) continue;
+      for (const [key, item] of groups) {
+        const existing = merged.get(key);
+        if (existing) existing.count += item.count;
+        else merged.set(key, { ...item });
+      }
+    }
+    const options = Array.from(merged.values())
       .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "ar"))
       .map((item) => ({ value: item.label, label: item.label }));
-  }, [departmentsByCompany, userDraft.companyName]);
-  const departmentSelectOptions = useMemo(() => {
-    const options =
-      userDraft.roleId === "r_dept_attendance"
-        ? userDraft.companyName.trim()
-          ? companyDepartmentOptions
-          : []
-        : departmentOptions;
-    const current = userDraft.department.trim();
-    if (current && !options.some((option) => option.value === current)) {
-      return [...options, { value: current, label: current }];
+    for (const selected of userDraft.departments) {
+      if (selected && !options.some((option) => option.value === selected)) {
+        options.push({ value: selected, label: selected });
+      }
     }
     return options;
-  }, [userDraft.roleId, userDraft.companyName, userDraft.department, companyDepartmentOptions, departmentOptions]);
+  }, [departmentsByCompany, userDraft.companyNames, userDraft.departments]);
+  const departmentSelectOptions = useMemo(() => {
+    if (userDraft.roleId === "r_dept_attendance") return attendanceDepartmentOptions;
+    const current = userDraft.department.trim();
+    if (current && !departmentOptions.some((option) => option.value === current)) {
+      return [...departmentOptions, { value: current, label: current }];
+    }
+    return departmentOptions;
+  }, [userDraft.roleId, userDraft.department, attendanceDepartmentOptions, departmentOptions]);
   const userCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const account of data?.users || []) {
@@ -324,7 +339,19 @@ export default function UsersPage() {
       phone: account.phone || "",
       contractorId: account.contractorId || "",
       companyName: account.companyName || "",
+      companyNames: account.companyNames?.length
+        ? [...account.companyNames]
+        : account.companyName
+          ? [account.companyName]
+          : [],
       department: account.department || contractorDepartments.get(account.contractorId || "") || "",
+      departments: account.departments?.length
+        ? [...account.departments]
+        : account.department
+          ? [account.department]
+          : contractorDepartments.get(account.contractorId || "")
+            ? [contractorDepartments.get(account.contractorId || "") as string]
+            : [],
       housingType: account.housingType || "",
       isActive: account.isActive !== false,
       mustChangePassword: !!account.mustChangePassword,
@@ -340,10 +367,10 @@ export default function UsersPage() {
     if (editingUser && userDraft.password && userDraft.password.length < 6) return setUserFormError("كلمة المرور 6 أحرف على الأقل");
     if (userDraft.roleId === "r_contractor" && !userDraft.contractorId) return setUserFormError("اربط حساب المتعهد بمتعهد");
     if (userDraft.roleId === "r_dept_manager" && !userDraft.department) return setUserFormError("اختر إدارة مدير الإدارة");
-    if (userDraft.roleId === "r_dept_attendance" && !userDraft.companyName.trim()) {
-      return setUserFormError("يرجى تحديد الشركة لمسؤول تحضير الإدارة");
+    if (userDraft.roleId === "r_dept_attendance" && !userDraft.companyNames.length) {
+      return setUserFormError("يرجى تحديد شركة واحدة على الأقل لمسؤول تحضير الإدارة");
     }
-    if (userDraft.roleId === "r_dept_attendance" && !userDraft.department.trim()) {
+    if (userDraft.roleId === "r_dept_attendance" && !userDraft.departments.length) {
       return setUserFormError("يرجى تحديد الإدارة لمسؤول تحضير الإدارة");
     }
     if (userDraft.roleId === "r_housing" && userDraft.housingType !== "internal" && userDraft.housingType !== "external") {
@@ -360,10 +387,16 @@ export default function UsersPage() {
         isActive: userDraft.isActive,
         mustChangePassword: userDraft.mustChangePassword,
         contractorId: userDraft.roleId === "r_contractor" ? userDraft.contractorId : null,
-        department: userDraft.department.trim(),
+        department: userDraft.roleId === "r_dept_attendance"
+          ? userDraft.departments[0] || ""
+          : userDraft.department.trim(),
         housingType: userDraft.roleId === "r_housing" ? userDraft.housingType : null,
       };
-      if (userDraft.roleId === "r_dept_attendance") payload.companyName = userDraft.companyName.trim();
+      if (userDraft.roleId === "r_dept_attendance") {
+        payload.companyNames = userDraft.companyNames;
+        payload.companyName = userDraft.companyNames[0] || "";
+        payload.departments = userDraft.departments;
+      }
       if (userDraft.password) payload.password = userDraft.password;
       if (editingUser) await updateUser(editingUser.id, payload);
       else await createUser(payload);
@@ -546,7 +579,12 @@ export default function UsersPage() {
                         <td><strong>{account.name}</strong>{account.mustChangePassword && <small className="block-note warn-note">يجب تغيير كلمة المرور</small>}</td>
                         <td><code className="code-chip">{account.username}</code></td>
                         <td><Badge tone={account.roleId === "r_admin" ? "warn" : "info"}>{account.roleName || roleLabel(account.roleId, account.role)}</Badge></td>
-                        <td>{account.department || "—"}{account.companyName && <small className="block-note">{account.companyName}</small>}</td>
+                        <td>
+                          {(account.departments?.length ? account.departments : account.department ? [account.department] : []).join("، ") || "—"}
+                          {(account.companyNames?.length ? account.companyNames : account.companyName ? [account.companyName] : []).length > 0 && (
+                            <small className="block-note">{(account.companyNames?.length ? account.companyNames : [account.companyName as string]).join("، ")}</small>
+                          )}
+                        </td>
                         <td>{account.roleId === "r_housing" ? <Badge tone={account.housingType === "external" ? "warn" : "good"}>{account.housingType === "external" ? "خارجي" : account.housingType === "internal" ? "داخلي" : "غير محدد"}</Badge> : "—"}</td>
                         <td>{account.phone || "—"}</td>
                         <td>
@@ -689,40 +727,67 @@ export default function UsersPage() {
           )}
           {userDraft.roleId === "r_dept_attendance" && (
             <Field
-              label="الشركة"
+              label="الشركات"
               required
-              hint="تظهر إدارات الشركة المختارة — يحضّر المستخدم عمال إدارته في هذه الشركة فقط"
+              hint="اختيار متعدد — تظهر إدارات الشركات المختارة ويحضّر المستخدم عمال إداراته في هذه الشركات فقط"
             >
-              <Select
-                value={userDraft.companyName}
-                onChange={(event) =>
-                  setUserDraft({ ...userDraft, companyName: event.target.value, department: "" })
-                }
+              <MultiSelect
                 options={companyOptions}
-                placeholder="اختر الشركة..."
+                selected={userDraft.companyNames}
+                onChange={(values) =>
+                  setUserDraft((prev) => {
+                    const allowedKeys = new Set<string>();
+                    for (const company of values) {
+                      const groups = departmentsByCompany.get(company.trim());
+                      if (groups) for (const key of groups.keys()) allowedKeys.add(key);
+                    }
+                    const departments = prev.departments.filter((name) => allowedKeys.has(departmentKey(name)));
+                    return {
+                      ...prev,
+                      companyNames: values,
+                      companyName: values[0] || "",
+                      departments,
+                      department: departments[0] || "",
+                    };
+                  })
+                }
+                placeholder="اختر شركة أو أكثر..."
+                emptyLabel="لا توجد شركات متاحة"
               />
             </Field>
           )}
           <Field
-            label="الإدارة"
+            label={userDraft.roleId === "r_dept_attendance" ? "الإدارات" : "الإدارة"}
             required={userDraft.roleId === "r_dept_manager" || userDraft.roleId === "r_dept_attendance"}
             hint={
               userDraft.roleId === "r_dept_manager"
                 ? "يرى مدير الإدارة طلبات متعهدي إدارته فقط"
                 : userDraft.roleId === "r_dept_attendance"
-                  ? "يسجّل مسؤول التحضير حضور عمال إدارته في الشركة المحددة فقط — الشركة والإدارة إلزاميتان"
+                  ? "اختيار متعدد — يسجّل مسؤول التحضير حضور عمال إداراته في الشركات المحددة فقط — الشركة والإدارة إلزاميتان"
                   : userDraft.roleId === "r_contractor"
                     ? "تُدار من تبويب المتعهدين — تغيير إدارة المتعهد يحدّث الحساب تلقائياً"
                     : "ربط الحساب بإدارة (اختياري)"
             }
           >
-            <Select
-              value={userDraft.department}
-              onChange={(event) => setUserDraft({ ...userDraft, department: event.target.value })}
-              options={departmentSelectOptions}
-              placeholder="اختر الإدارة..."
-              disabled={userDraft.roleId === "r_contractor"}
-            />
+            {userDraft.roleId === "r_dept_attendance" ? (
+              <MultiSelect
+                options={attendanceDepartmentOptions}
+                selected={userDraft.departments}
+                onChange={(values) =>
+                  setUserDraft((prev) => ({ ...prev, departments: values, department: values[0] || "" }))
+                }
+                placeholder="اختر إدارة أو أكثر..."
+                emptyLabel="اختر شركة أولاً لتظهر إداراتها"
+              />
+            ) : (
+              <Select
+                value={userDraft.department}
+                onChange={(event) => setUserDraft({ ...userDraft, department: event.target.value })}
+                options={departmentSelectOptions}
+                placeholder="اختر الإدارة..."
+                disabled={userDraft.roleId === "r_contractor"}
+              />
+            )}
           </Field>
           {userDraft.roleId === "r_dept_manager" && (
             <Field label="المتعهدون والمقاولون التابعون" hint="ربط تلقائي: يتبع هذا المدير كل متعهدي ومقاولي الإدارة المحددة">

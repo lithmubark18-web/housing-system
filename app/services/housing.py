@@ -264,18 +264,28 @@ def resident_payload(data: dict[str, Any], resident: dict[str, Any], on: date | 
     building = building_by_id(data, resident.get("buildingId"))
     room = room_by_id(data, resident.get("roomId"))
     bed = bed_by_id(data, resident.get("bedId"))
-    item["isAssigned"] = bool(resident.get("bedId"))
+    if not room and bed:
+        room = room_by_id(data, bed.get("roomId"))
+    if not building and room:
+        building = building_by_id(data, room.get("buildingId"))
+    building_name = clean_str((building or {}).get("name")) or clean_str(resident.get("buildingName"))
+    room_name = clean_str((room or {}).get("name")) or clean_str(resident.get("roomName"))
+    bed_label = clean_str((bed or {}).get("label")) or clean_str(resident.get("bedLabel"))
+    has_bed = bool(resident.get("bedId"))
+    has_room = bool(resident.get("roomId"))
+    has_building = bool(resident.get("buildingId"))
+    item["isAssigned"] = has_bed
+    item["hasHousing"] = has_bed or has_room or has_building
+    item["housingLevel"] = "bed" if has_bed else "room" if has_room else "building" if has_building else "none"
     item["attendanceStatus"] = attendance_status(resident, on)
     item["dutyStatus"] = duty_status(resident, on)
     item["dutyInfo"] = duty_position(resident, on)
     item["isHousingService"] = is_housing_service(resident)
-    item["location"] = (
-        f"{clean_str(building.get('name')) or 'سكن'} • {clean_str(room.get('name'))} • {clean_str(bed.get('label'))}"
-        if resident.get("bedId") else "غير مسكن"
-    )
-    item["buildingName"] = clean_str((building or {}).get("name"))
-    item["roomName"] = clean_str((room or {}).get("name"))
-    item["bedLabel"] = clean_str((bed or {}).get("label"))
+    housing_parts = [part for part in (building_name, room_name, bed_label) if part]
+    item["location"] = " • ".join(housing_parts) if housing_parts else "غير مسكن"
+    item["buildingName"] = building_name
+    item["roomName"] = room_name
+    item["bedLabel"] = bed_label
     item["age"] = age_on(resident.get("birthDate"), on)
     item["dutyLabel"] = (
         f"{int_value(resident.get('dutyWorkDays'))} / {int_value(resident.get('dutyRestDays'))}"
@@ -360,6 +370,42 @@ def unassign_bed(data: dict[str, Any], resident: dict[str, Any]) -> dict[str, An
     resident["bedId"] = None
     resident["baseStatus"] = "غير مسكن"
     resident["manualStatus"] = None
+    resident["updatedAt"] = now_iso()
+    return resident
+
+
+def apply_partial_housing(
+    data: dict[str, Any],
+    resident: dict[str, Any],
+    building_id: Any,
+    room_id: Any,
+) -> dict[str, Any]:
+    """ربط الساكن بمبنى و/أو غرفة دون سرير (تسكين جزئي) مع التحقق من الاتساق.
+
+    كان إنشاء/تعديل الساكن يتجاهل buildingId/roomId ويحتفظ بالسرير فقط،
+    فلا يظهر الساكن مسكّناً عند اختيار المبنى والغرفة دون سرير.
+    """
+    building_ref = clean_str(building_id) or None
+    room_ref = clean_str(room_id) or None
+    if building_ref and not building_by_id(data, building_ref):
+        raise ServiceError("المبنى المحدد غير موجود", 404)
+    room = room_by_id(data, room_ref) if room_ref else None
+    if room_ref and not room:
+        raise ServiceError("الغرفة المحددة غير موجودة", 404)
+    if room:
+        room_building = clean_str(room.get("buildingId")) or None
+        if building_ref and room_building and room_building != building_ref:
+            raise ServiceError("الغرفة المحددة لا تنتمي إلى المبنى المحدد", 409)
+        building_ref = building_ref or room_building
+    if building_ref or room_ref:
+        ensure_emergency_allows(data, "bed_assign")
+    resident["buildingId"] = building_ref
+    resident["roomId"] = room_ref
+    resident["bedId"] = None
+    if building_ref or room_ref:
+        resident["baseStatus"] = "متواجد"
+        resident["manualStatus"] = None
+        resident["checkInDate"] = resident.get("checkInDate") or now_iso()
     resident["updatedAt"] = now_iso()
     return resident
 
@@ -452,6 +498,8 @@ def create_resident(data: dict[str, Any], payload: dict[str, Any], actor: dict[s
     resident["updatedAt"] = now_iso()
     if payload.get("bedId"):
         assign_bed(data, resident, payload.get("bedId"))
+    elif payload.get("buildingId") or payload.get("roomId"):
+        apply_partial_housing(data, resident, payload.get("buildingId"), payload.get("roomId"))
     data.setdefault("residents", []).insert(0, resident)
     add_audit(data, actor, "resident_created", "resident", resident["id"], {"name": name})
     return resident
@@ -484,12 +532,18 @@ def update_resident(data: dict[str, Any], resident: dict[str, Any], payload: dic
         if contractor:
             resident["company"] = clean_str(contractor.get("name"))
             resident["department"] = clean_str(contractor.get("department")) or clean_str(resident.get("department"))
-    if "bedId" in payload:
+    if "bedId" in payload and payload.get("bedId"):
         bed_id = payload.get("bedId")
-        if not bed_id:
-            unassign_bed(data, resident)
-        elif str(bed_id) != str(resident.get("bedId")):
+        if str(bed_id) != str(resident.get("bedId")):
             assign_bed(data, resident, bed_id)
+    elif "buildingId" in payload or "roomId" in payload or "bedId" in payload:
+        # اختيار مبنى/غرفة دون سرير (أو مسح السرير): نحفظ التسكين الجزئي بدل
+        # إسقاطه بالكامل كما كان يحدث سابقاً عند إرسال bedId فارغاً.
+        desired_building = payload.get("buildingId", resident.get("buildingId"))
+        desired_room = payload.get("roomId", resident.get("roomId"))
+        apply_partial_housing(data, resident, desired_building, desired_room)
+        if not (desired_building or desired_room):
+            resident["baseStatus"] = "غير مسكن"
     resident["updatedAt"] = now_iso()
     add_audit(data, actor, "resident_updated", "resident", resident["id"], {"name": resident.get("name")})
     return resident
@@ -512,6 +566,7 @@ def create_building(data: dict[str, Any], payload: dict[str, Any], actor: dict[s
         "id": new_id("bld_"),
         "name": name,
         "location": clean_str(payload.get("location")),
+        "housingType": normalize_housing_type(payload.get("housingType")) or "internal",
         "roomIds": [],
         "notes": clean_str(payload.get("notes")),
         "createdAt": now_iso(),
@@ -528,6 +583,10 @@ def update_building(data: dict[str, Any], building: dict[str, Any], payload: dic
         building["name"] = clean_str(payload.get("name"))
     if "location" in payload:
         building["location"] = clean_str(payload.get("location"))
+    if "housingType" in payload:
+        normalized_type = normalize_housing_type(payload.get("housingType"))
+        if normalized_type:
+            building["housingType"] = normalized_type
     if "notes" in payload:
         building["notes"] = clean_str(payload.get("notes"))
     add_audit(data, actor, "building_updated", "building", building["id"], {"name": building.get("name")})

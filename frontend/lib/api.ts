@@ -28,6 +28,7 @@ import type {
   Dashboard,
   DutyReport,
   EmergencyMode,
+  EntitiesDirectory,
   EmergencyState,
   GroupRow,
   Guest,
@@ -1018,14 +1019,18 @@ export function deleteGuest(id: string) {
 
 /* ------------------------------ تحضير المتواجدين ----------------------------- */
 
-export type AttendanceSaveRecord = { residentId: string; status: string; note?: string };
+export type AttendanceSaveRecord = { residentId: string; status: string; note?: string; shift?: string };
 
 export function getAttendance(date?: string, q?: string, from?: string, to?: string) {
   return request<AttendancePage>(`/api/attendance${query({ date, q, from, to })}`);
 }
 
-export function saveAttendance(payload: { date: string; records: AttendanceSaveRecord[] }) {
+export function saveAttendance(payload: { date: string; shift?: string; records: AttendanceSaveRecord[] }) {
   return request<AttendancePage>("/api/attendance", { method: "POST", body: payload });
+}
+
+export function getEntitiesDirectory() {
+  return request<EntitiesDirectory>("/api/contractors/directory");
 }
 
 export function attendanceExportPath(date?: string, q?: string) {

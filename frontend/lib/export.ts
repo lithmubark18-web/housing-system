@@ -120,18 +120,21 @@ export function downloadCsv(filename: string, content: string) {
 }
 
 const PRINT_CSS = `
- body{font-family:"Segoe UI",Tahoma,Arial,sans-serif;margin:24px;color:#17202b;direction:rtl}
- h1{font-size:21px;margin:0 0 6px;padding-inline-start:10px;border-inline-start:5px solid #1769e0;color:#0f2b52}
- .meta{color:#55606e;font-size:13px;margin-bottom:5px;line-height:1.8}
- h2{font-size:15px;margin:20px 0 8px;color:#0f2b52;padding-inline-start:8px;border-inline-start:4px solid #9cc0f5}
- table{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px}
- th,td{border:1px solid #cfd6dd;padding:7px 9px;text-align:right}
- th{background:#1769e0;color:#fff;font-weight:700;border-color:#1769e0}
+ *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+ body{font-family:"Segoe UI",Tahoma,Arial,sans-serif;margin:22px;color:#17202b;direction:rtl}
+ .report-head{background:linear-gradient(135deg,#0f2b52 0%,#1769e0 100%);color:#fff;border-radius:14px;padding:18px 20px 14px;margin-bottom:14px}
+ .report-head h1{font-size:20px;margin:0 0 8px;color:#fff;line-height:1.5}
+ .meta{display:flex;flex-wrap:wrap;gap:6px}
+ .meta-item{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);border-radius:999px;padding:3px 11px;font-size:12px;line-height:1.9;white-space:nowrap}
+ h2{font-size:15px;margin:20px 0 4px;color:#0f2b52;padding:7px 10px;background:#eaf2ff;border-inline-start:5px solid #1769e0;border-radius:8px}
+ table{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px;box-shadow:0 1px 4px rgba(20,35,55,.08)}
+ th,td{border:1px solid #cfd6dd;padding:7px 9px;text-align:right;line-height:1.7}
+ th{background:linear-gradient(180deg,#1b74ea,#1769e0);color:#fff;font-weight:700;border-color:#1769e0;white-space:nowrap}
  tbody tr:nth-child(even) td{background:#f4f7fb}
  thead{display:table-header-group}
- tr{page-break-inside:avoid}
+ tbody tr{page-break-inside:avoid}
  .empty{color:#6d7a8a;text-align:center;padding:14px}
- @media print{body{margin:10mm}}
+ @media print{body{margin:10mm}.report-head{border-radius:10px}}
 `;
 
 export function printReport(jobName: string, html: string): boolean {
@@ -199,9 +202,9 @@ export function printReportSections(title: string, meta: string[], sections: Rep
       return `${heading}<table><thead><tr>${head}</tr></thead><tbody>${body || empty}</tbody></table>`;
     })
     .join("");
-  const metaHtml = meta.filter(Boolean).map((line) => `<div class="meta">${esc(line)}</div>`).join("");
+  const metaHtml = meta.filter(Boolean).map((line) => `<span class="meta-item">${esc(line)}</span>`).join("");
   const html = `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>${esc(title)}</title>
-<style>${PRINT_CSS}</style></head><body><h1>${esc(title)}</h1>${metaHtml}${extraHtml}${blocks}</body></html>`;
+<style>${PRINT_CSS}</style></head><body><div class="report-head"><h1>${esc(title)}</h1><div class="meta">${metaHtml}</div></div>${extraHtml}${blocks}</body></html>`;
   return printReport(title, html);
 }
 

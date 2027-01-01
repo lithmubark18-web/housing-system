@@ -10,6 +10,7 @@ import {
   Download,
   FileText,
   Home,
+  MessageCircle,
   RefreshCw,
   Save,
   UsersRound,
@@ -21,7 +22,7 @@ import {
   getAttendance,
   saveAttendance,
 } from "@/lib/api";
-import { downloadCsv, downloadSectionsXls, printReportSections } from "@/lib/export";
+import { downloadCsv, downloadSectionsXls, printReportSections, shareText } from "@/lib/export";
 import { formatDate, formatDateTime, formatNumber, todayISO } from "@/lib/format";
 import { useApp } from "@/lib/store";
 import type {
@@ -53,14 +54,14 @@ type TabId = "record" | "report";
 type DraftMap = Record<string, { status: string; note: string }>;
 
 const PAGE_SIZE = 50;
-const DEFAULT_STATUSES = ["متواجد", "إجازة", "غائب", "غير موجود"];
+const DEFAULT_STATUSES = ["متواجد", "إجازة", "غائب", "غير متواجد"];
+const DEFAULT_SHIFTS = ["الوردية الأولى", "الوردية الثانية", "الوردية الثالثة"];
 
 const STATUS_TONES: Record<string, "good" | "warn" | "bad" | "muted"> = {
   "متواجد": "good",
   "غير متواجد": "bad",
   "إجازة": "warn",
   "غائب": "bad",
-  "غير موجود": "bad",
 };
 
 function statusTone(status: string): "good" | "warn" | "bad" | "muted" {
@@ -103,12 +104,14 @@ function reportWorker(row: AttendanceRow): AttendanceWorkerReport {
     homeLocation: row.homeLocation || "",
     dutyStatus: row.dutyStatus || "",
     dutyLabel: row.dutyLabel || "",
+    shift: row.shift || "",
     presence: row.presence || "",
     periodDays: row.periodDays || 0,
     presentDays: row.presentDays || 0,
     leaveDays: row.leaveDays || 0,
     absentDays: row.absentDays || 0,
     missingDays: row.missingDays || 0,
+    notPresentDays: row.notPresentDays ?? row.missingDays ?? 0,
     status: row.status,
     note: row.note,
   };
@@ -213,6 +216,9 @@ type OfflineResident = {
   buildingName?: string;
   roomName?: string;
   bedLabel?: string;
+  hasHousing?: boolean;
+  housingLevel?: string;
+  location?: string;
   housing?: { buildingName?: string; roomName?: string; bedLabel?: string } | null;
   birthPlace?: string;
   originalHousing?: string;
@@ -268,13 +274,19 @@ function buildOfflinePage(data: Bootstrap | null, date: string): AttendancePage 
     const buildingName = housing?.buildingName || resident.buildingName || building?.name || "";
     const roomName = housing?.roomName || resident.roomName || room?.name || "";
     const bedLabel = housing?.bedLabel || resident.bedLabel || bed?.label || "";
-    const isHoused = Boolean(resident.bedId || housing);
+    const hasBed = Boolean(resident.bedId || bed);
+    const hasRoom = Boolean(resident.roomId || room);
+    const hasBuilding = Boolean(resident.buildingId || building);
+    const isHoused = Boolean(resident.hasHousing || hasBed || hasRoom || hasBuilding || housing);
+    const housingLevel = resident.housingLevel || (hasBed ? "bed" : hasRoom ? "room" : hasBuilding ? "building" : housing ? "bed" : "none");
     const location = isHoused
-      ? [buildingName, roomName, bedLabel].filter(Boolean).join(" • ") || "غير مسكن"
+      ? [buildingName, roomName, bedLabel].filter(Boolean).join(" • ") || resident.location || "غير مسكن"
       : "غير مسكن";
     const record = saved.get(residentId);
     const rawStatus = String(record?.status || "");
-    const status = statuses.includes(rawStatus) ? rawStatus : defaultStatus;
+    const dutyStatus = offlinedutyStatus(resident, date);
+    const suggestedStatus = dutyStatus === "إجازة" ? "غير متواجد" : defaultStatus;
+    const status = record ? (statuses.includes(rawStatus) ? rawStatus : suggestedStatus) : suggestedStatus;
     rows.push({
       residentId,
       id: residentId,
@@ -288,7 +300,10 @@ function buildOfflinePage(data: Bootstrap | null, date: string): AttendancePage 
       serviceType: String(resident.serviceType || ""),
       baseStatus: String(resident.baseStatus || ""),
       homeLocation: String(resident.originalHousing || resident.birthPlace || ""),
-      dutyStatus: offlinedutyStatus(resident, date),
+      dutyStatus,
+      suggestedStatus,
+      shift: String(record?.shift || ""),
+      housingLevel,
       dutyLabel:
         Number(resident.dutyWorkDays) || Number(resident.dutyRestDays)
           ? `${Number(resident.dutyWorkDays) || 0} / ${Number(resident.dutyRestDays) || 0}`
@@ -337,12 +352,17 @@ function buildOfflinePage(data: Bootstrap | null, date: string): AttendancePage 
       present: byStatus["متواجد"] || 0,
       onLeave: byStatus["إجازة"] || 0,
       absent: byStatus["غائب"] || 0,
-      missing: byStatus["غير موجود"] || 0,
+      missing: byStatus["غير متواجد"] || 0,
+      notPresent: byStatus["غير متواجد"] || 0,
     },
     byStatus,
     report: buildReport(rows, statuses),
     statuses,
     defaultStatus,
+    restDefaultStatus: "غير متواجد",
+    shifts: Array.isArray(data.settings?.attendanceShifts) && data.settings.attendanceShifts.length
+      ? data.settings.attendanceShifts
+      : DEFAULT_SHIFTS,
     canManage: false,
     scope: staff ? "all" : "contractor",
     updatedAt: stamps.length ? stamps[stamps.length - 1] : null,
@@ -350,7 +370,7 @@ function buildOfflinePage(data: Bootstrap | null, date: string): AttendancePage 
 }
 
 export default function AttendancePage() {
-  const { data, offline, online, reload } = useApp();
+  const { data, user, offline, online, reload } = useApp();
   const [date, setDate] = useState(() => todayISO());
   const [page, setPage] = useState<AttendancePage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -363,6 +383,7 @@ export default function AttendancePage() {
   const [companyFilter, setCompanyFilter] = useState("");
   const [pageNum, setPageNum] = useState(1);
   const [edits, setEdits] = useState<DraftMap>({});
+  const [batchShift, setBatchShift] = useState("");
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -399,17 +420,22 @@ export default function AttendancePage() {
   }, []);
 
   const load = useCallback(
-    async (targetDate: string) => {
+    async (targetDate: string, options?: { preserveEdits?: boolean; silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      const preserveEdits = Boolean(options?.preserveEdits);
       const seq = ++requestSeq.current;
-      setLoading(true);
-      setLoadError("");
+      if (!silent) {
+        setLoading(true);
+        setLoadError("");
+      }
       const offlineNow =
         offline || !online || (typeof navigator !== "undefined" && !navigator.onLine);
       if (offlineNow) {
+        if (silent) return;
         const built = buildOfflinePage(dataRef.current, targetDate);
         if (seq !== requestSeq.current) return;
         setPage(built);
-        setEdits({});
+        if (!preserveEdits) setEdits({});
         setLoading(false);
         return;
       }
@@ -417,20 +443,21 @@ export default function AttendancePage() {
         const result = await getAttendance(targetDate);
         if (seq !== requestSeq.current) return;
         setPage(result);
-        setEdits({});
+        if (!preserveEdits) setEdits({});
       } catch (err) {
         if (seq !== requestSeq.current) return;
+        if (silent) return;
         const built = buildOfflinePage(dataRef.current, targetDate);
         if (built) {
           setPage(built);
-          setEdits({});
+          if (!preserveEdits) setEdits({});
           setLoadError("تعذر الاتصال بالخادم — تُعرض نسخة محفوظة للقراءة فقط.");
         } else {
           setPage(null);
           setLoadError(err instanceof Error ? err.message : "تعذر تحميل التحضير");
         }
       } finally {
-        if (seq === requestSeq.current) setLoading(false);
+        if (!silent && seq === requestSeq.current) setLoading(false);
       }
     },
     [offline, online],
@@ -452,6 +479,47 @@ export default function AttendancePage() {
   const connected =
     online && !offline && (typeof navigator === "undefined" || navigator.onLine);
   const editable = Boolean(page?.canManage) && connected;
+
+  useEffect(() => {
+    const options = page?.shifts || [];
+    if (options.length && batchShift && !options.includes(batchShift)) {
+      setBatchShift("");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page?.shifts]);
+
+  // مزامنة فورية: المزود العام يفحص مراجعة الحالة كل ~20 ثانية؛ عند تغيّرها
+  // نعيد تحميل صفحة التحضير صامتاً مع الحفاظ على تعديلات المستخدم غير المحفوظة.
+  const revision = data?.meta?.revision;
+  const lastRevisionRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (revision == null) return;
+    if (lastRevisionRef.current == null) {
+      lastRevisionRef.current = revision;
+      return;
+    }
+    if (revision !== lastRevisionRef.current) {
+      lastRevisionRef.current = revision;
+      if (connected && !saving) {
+        void load(date, { preserveEdits: true, silent: true });
+      }
+    }
+  }, [revision, connected, saving, date, load]);
+
+  useEffect(() => {
+    const refreshOnFocus = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      if (connected && !saving) {
+        void load(date, { preserveEdits: true, silent: true });
+      }
+    };
+    document.addEventListener("visibilitychange", refreshOnFocus);
+    window.addEventListener("focus", refreshOnFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", refreshOnFocus);
+      window.removeEventListener("focus", refreshOnFocus);
+    };
+  }, [connected, saving, date, load]);
 
   const liveRows = useMemo(() => {
     const rows = page?.rows || [];
@@ -620,6 +688,30 @@ export default function AttendancePage() {
     ? `${formatDate(rangePage.dateFrom || periodFrom)} إلى ${formatDate(rangePage.dateTo || periodTo)} (${formatNumber(rangePage.periodDays || 0)} يوم)`
     : "";
 
+  function reportHeaderLines(rows: AttendanceRow[], scopeText: string): string[] {
+    const counts = countByStatus(rows, reportStatuses);
+    const housed = rows.filter((row) => row.isHoused).length;
+    const shiftText =
+      Array.from(new Set(rows.map((row) => (row.shift || "").trim()).filter(Boolean))).join("، ") ||
+      batchShift ||
+      "غير محددة بعد";
+    const companyText = reportCompany || (scopeText && scopeText !== "كل العمال" ? scopeText : "جميع الشركات والجهات");
+    const departmentText = reportDepartment || "جميع الإدارات";
+    const userText = user?.name ? `${user.name}${user.username ? ` (${user.username})` : ""}` : user?.username || "—";
+    return [
+      data?.settings?.orgName || "إدارة السكن",
+      rangePage?.rangeMode ? `الفترة: ${rangeLabel}` : `التاريخ: ${formatDate(date)}`,
+      `الوردية: ${shiftText}`,
+      `الشركة: ${companyText}`,
+      `الإدارة: ${departmentText}`,
+      `المستخدم: ${userText}`,
+      `وقت التصدير: ${formatDateTime(new Date().toISOString())}`,
+      `إجمالي العمال: ${formatNumber(rows.length)}`,
+      `الحالات: ${reportStatuses.map((status) => `${status} ${formatNumber(counts[status] || 0)}`).join(" · ")}`,
+      `مسكن: ${formatNumber(housed)} · غير مسكن: ${formatNumber(rows.length - housed)}`,
+    ];
+  }
+
   function exportWorkers(scopeLabel: string, filenameBase: string, rows: AttendanceRow[]) {
     const statusTotals = countByStatus(rows, reportStatuses);
     const dutyTotals = countByDuty(rows);
@@ -633,6 +725,7 @@ export default function AttendancePage() {
       "السكن الأصلي",
       "الدوام الدوري",
       "دورة الدوام",
+      "الوردية",
       "حالة التحضير",
       "ملخص الفترة",
       "ملاحظة",
@@ -665,19 +758,16 @@ export default function AttendancePage() {
           row.homeLocation || "",
           row.dutyStatus || "—",
           row.dutyLabel || "",
+          row.shift || "",
           row.status,
           rangePage?.rangeMode
-            ? `متواجد ${row.presentDays || 0} · إجازة ${row.leaveDays || 0} · غائب ${row.absentDays || 0} · غير موجود ${row.missingDays || 0} من ${row.periodDays || 0}`
+            ? `متواجد ${row.presentDays || 0} · إجازة ${row.leaveDays || 0} · غائب ${row.absentDays || 0} · غير متواجد ${row.notPresentDays ?? row.missingDays ?? 0} من ${row.periodDays || 0}`
             : "",
           row.note || "",
         ]),
       },
     ];
-    const meta = [
-      rangePage?.rangeMode ? `الفترة: ${rangeLabel}` : `التاريخ: ${formatDate(date)}`,
-      `النطاق: ${scopeLabel}`,
-      `الإجمالي: ${formatNumber(rows.length)} عامل`,
-    ];
+    const meta = reportHeaderLines(rows, scopeLabel);
     downloadSectionsXls(
       `${filenameBase}-${rangePage?.rangeMode ? `${rangePage.dateFrom}-${rangePage.dateTo}` : date}.xls`,
       "تحضير",
@@ -735,9 +825,10 @@ export default function AttendancePage() {
       row.homeLocation || "—",
       row.dutyStatus || "—",
       row.dutyLabel || "—",
+      row.shift || batchShift || "—",
       row.status,
       rangePage?.rangeMode
-        ? `متواجد ${row.presentDays || 0} · إجازة ${row.leaveDays || 0} · غائب ${row.absentDays || 0} · غير موجود ${row.missingDays || 0} من ${row.periodDays || 0}`
+        ? `متواجد ${row.presentDays || 0} · إجازة ${row.leaveDays || 0} · غائب ${row.absentDays || 0} · غير متواجد ${row.notPresentDays ?? row.missingDays ?? 0} من ${row.periodDays || 0}`
         : "",
       row.note || "",
     ]);
@@ -750,10 +841,10 @@ export default function AttendancePage() {
       "إجازة (دوام)",
       "بدون دورة",
     ];
-    const meta = [
-      rangePage?.rangeMode ? `الفترة: ${rangeLabel}` : `التاريخ: ${formatDate(date)}`,
-      `الإجمالي: ${formatNumber(report.totals.total)} عامل في ${formatNumber(report.totals.companies)} شركة/جهة`,
-    ];
+    const meta = reportHeaderLines(
+      reportRows,
+      [reportCompany ? `الشركة: ${reportCompany}` : "", reportDepartment ? `الإدارة: ${reportDepartment}` : ""].filter(Boolean).join(" · ") || "جميع الشركات والإدارات",
+    );
     const ok = printReportSections(
       `تقرير التحضير المجمّع — ${rangePage?.rangeMode ? rangeLabel : formatDate(date)}`,
       meta,
@@ -771,6 +862,7 @@ export default function AttendancePage() {
             "السكن الأصلي",
             "الدوام الدوري",
             "دورة الدوام",
+            "الوردية",
             "حالة التحضير",
             "ملخص الفترة",
             "ملاحظة",
@@ -857,6 +949,10 @@ export default function AttendancePage() {
 
   async function saveChanges() {
     if (!page || !editable) return;
+    if ((page.shifts?.length || DEFAULT_SHIFTS.length) && !batchShift) {
+      setSaveError("يرجى اختيار نوع الوردية قبل حفظ التحضير");
+      return;
+    }
     const records = Object.entries(edits).map(([residentId, value]) => ({
       residentId,
       status: value.status,
@@ -866,10 +962,10 @@ export default function AttendancePage() {
     setSaving(true);
     setSaveError("");
     try {
-      const saved = await saveAttendance({ date: page.date, records });
+      const saved = await saveAttendance({ date: page.date, shift: batchShift || undefined, records });
       setPage(saved);
       setEdits({});
-      announce(`تم حفظ تحضير ${formatNumber(records.length)} عامل بتاريخ ${formatDate(saved.date)}`);
+      announce(`تم حفظ تحضير ${formatNumber(records.length)} عامل بتاريخ ${formatDate(saved.date)}${batchShift ? ` ضمن ${batchShift}` : ""}`);
       await reload();
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "تعذر حفظ التحضير");
@@ -893,6 +989,42 @@ export default function AttendancePage() {
     }
   }
 
+  function buildWhatsAppText(companyName?: string, departmentName?: string): string {
+    const period = rangePage?.rangeMode ? rangeLabel : formatDate(date);
+    const orgName = data?.settings?.orgName || "إدارة السكن";
+    const statusSummary = (counts: Record<string, number>) =>
+      reportStatuses.map((status) => `${status}: ${formatNumber(counts[status] || 0)}`).join(" · ");
+    const housedTotal = reportRows.filter((row) => row.isHoused).length;
+    const lines = [
+      `${orgName} — تقرير الحضور اليومي`,
+      `التاريخ: ${period}`,
+      `الوردية: ${batchShift || Array.from(new Set(reportRows.map((row) => (row.shift || "").trim()).filter(Boolean))).join("، ") || "غير محددة"}`,
+      `الشركة: ${companyName || reportCompany || "جميع الشركات والجهات"}`,
+      `الإدارة: ${departmentName || reportDepartment || "جميع الإدارات"}`,
+      `المستخدم: ${user?.name ? `${user.name}${user.username ? ` (${user.username})` : ""}` : user?.username || "—"}`,
+      `وقت الإرسال: ${formatDateTime(new Date().toISOString())}`,
+      `إجمالي العمال: ${formatNumber(report.totals.total)} في ${formatNumber(report.totals.companies)} شركة/جهة`,
+      `الحالات: ${statusSummary(report.totals.byStatus)}`,
+      `مسكن: ${formatNumber(housedTotal)} · غير مسكن: ${formatNumber(report.totals.total - housedTotal)}`,
+      "",
+    ];
+    for (const group of summaryGroups) {
+      if (companyName && group.company !== companyName) continue;
+      lines.push(`■ ${group.company} — ${formatNumber(group.total)} عامل`);
+      lines.push(`  ${statusSummary(group.byStatus)} · مسكن: ${formatNumber(group.housed)} · غير مسكن: ${formatNumber(group.total - group.housed)}`);
+      for (const department of group.departments) {
+        if (departmentName && department.department !== departmentName) continue;
+        if (!companyName && !departmentName && group.departments.length <= 1) continue;
+        lines.push(`  - ${department.department}: ${formatNumber(department.total)} عامل (${statusSummary(department.byStatus)})`);
+      }
+    }
+    return lines.join("\n");
+  }
+
+  function shareReport(companyName?: string, departmentName?: string) {
+    void shareText("تقرير الحضور", buildWhatsAppText(companyName, departmentName));
+  }
+
   function toggleCompany(name: string) {
     setExpanded((prev) => ({ ...prev, [name]: !prev[name] }));
   }
@@ -910,7 +1042,10 @@ export default function AttendancePage() {
     setExpanded(next);
   }
 
-  const scopeBits = [page?.scopeCompany, page?.scopeDepartment].filter(Boolean) as string[];
+  const scopeBits = [
+    ...(page?.scopeCompanies?.length ? page.scopeCompanies : page?.scopeCompany ? [page.scopeCompany] : []),
+    ...(page?.scopeDepartments?.length ? page.scopeDepartments : page?.scopeDepartment ? [page.scopeDepartment] : []),
+  ];
   const scopeLabel =
     page?.scope === "department"
       ? scopeBits.length
@@ -927,14 +1062,14 @@ export default function AttendancePage() {
   const presentCount = summary.byStatus["متواجد"] || 0;
   const leaveCount = summary.byStatus["إجازة"] || 0;
   const absentCount = summary.byStatus["غائب"] || 0;
-  const missingCount = summary.byStatus["غير موجود"] || 0;
+  const restCount = summary.byStatus["غير متواجد"] || 0;
 
   return (
     <>
       <PageHead
         eyebrow="التحضير اليومي"
         title="اعتماد تحضير المتواجدين"
-        subtitle="سجل يومي لجميع العمال (المسكنين وغير المسكنين) — الحالة الافتراضية «متواجد»"
+        subtitle="سجل يومي لجميع العمال (المسكنين وغير المسكنين) — الافتراضي حسب الدوام الدوري: مداوم «متواجد» ويوم الراحة «غير متواجد» (قابل للتعديل)"
         actions={
           <div className="head-actions">
             <button type="button" className="secondary-btn" onClick={() => void load(date)} disabled={loading || saving}>
@@ -982,6 +1117,16 @@ export default function AttendancePage() {
               </button>
             </div>
           </Field>
+          <Field label="نوع الوردية" required hint="اختيار إلزامي قبل حفظ التحضير — تُحفظ مع سجلات هذه الدفعة">
+            <Select
+              value={batchShift}
+              onChange={(event) => setBatchShift(event.target.value)}
+              options={(page?.shifts?.length ? page.shifts : DEFAULT_SHIFTS).map((shift) => ({ value: shift, label: shift }))}
+              placeholder="اختر الوردية"
+              disabled={!editable || saving}
+              aria-label="نوع الوردية"
+            />
+          </Field>
           <div className="attendance-date-meta">
             {scopeLabel && <Badge tone="info">{scopeLabel}</Badge>}
             {page?.updatedAt && (
@@ -1022,10 +1167,10 @@ export default function AttendancePage() {
             <StatCard icon={Clock3} label="إجازة" value={formatNumber(leaveCount)} tone="warn" />
             <StatCard
               icon={XCircle}
-              label="غائب / غير موجود"
-              value={formatNumber(absentCount + missingCount)}
+              label="غير متواجد / غائب"
+              value={formatNumber(restCount + absentCount)}
               tone="danger"
-              hint={`${formatNumber(absentCount)} غائب · ${formatNumber(missingCount)} غير موجود`}
+              hint={`${formatNumber(restCount)} غير متواجد (راحة دورية) · ${formatNumber(absentCount)} غائب`}
             />
           </div>
 
@@ -1090,6 +1235,12 @@ export default function AttendancePage() {
                 <div className="attendance-save-bar">
                   <span>
                     لديك <strong>{formatNumber(dirtyCount)}</strong> تغيير على تحضير {formatDate(date)}
+                    {!batchShift && <strong> — اختر نوع الوردية أولاً للحفظ</strong>}
+                    {batchShift && (
+                      <>
+                        {" "}ضمن <strong>{batchShift}</strong>
+                      </>
+                    )}
                   </span>
                   <div className="row-actions">
                     <button
@@ -1107,7 +1258,8 @@ export default function AttendancePage() {
                       type="button"
                       className="primary-btn"
                       onClick={() => void saveChanges()}
-                      disabled={saving || !editable}
+                      disabled={saving || !editable || !batchShift}
+                      title={!batchShift ? "اختر نوع الوردية قبل الحفظ" : undefined}
                     >
                       <Save size={16} /> {saving ? "جارٍ الحفظ..." : "حفظ التحضير"}
                     </button>
@@ -1123,11 +1275,11 @@ export default function AttendancePage() {
                         <tr>
                           <th>العامل</th>
                           <th>الكود</th>
+                          <th>الحالة</th>
                           <th>الشركة / الجهة</th>
                           <th>الموقع</th>
                           <th>السكن الأصلي</th>
                           <th>الدوام الدوري</th>
-                          <th>الحالة</th>
                           <th>ملاحظة</th>
                           <th>آخر تسجيل</th>
                         </tr>
@@ -1146,6 +1298,22 @@ export default function AttendancePage() {
                               </td>
                               <td dir="ltr">{row.employeeCode || row.cardNumber || "—"}</td>
                               <td>
+                                {editable ? (
+                                  <Select
+                                    className="attendance-status-select"
+                                    value={statusValue}
+                                    onChange={(event) => setRowEdit(row, { status: event.target.value })}
+                                    options={statuses.map((status) => ({ value: status, label: status }))}
+                                    aria-label={`حالة ${row.name}`}
+                                  />
+                                ) : (
+                                  <Badge tone={statusTone(statusValue)}>{statusValue}</Badge>
+                                )}
+                                {!row.marked && row.suggestedStatus && statusValue === row.suggestedStatus && (
+                                  <small className="block-note muted">افتراضي حسب الدوام</small>
+                                )}
+                              </td>
+                              <td>
                                 <span>{row.company || "غير محدد"}</span>
                                 {row.department && <small className="block-note">{row.department}</small>}
                               </td>
@@ -1162,22 +1330,10 @@ export default function AttendancePage() {
                                   <span className="attendance-duty-cell">
                                     <Badge tone={dutyTone(row.dutyStatus)}>{row.dutyStatus}</Badge>
                                     {row.dutyLabel && <small className="muted">{row.dutyLabel}</small>}
+                                    {row.shift && <small className="block-note muted">{row.shift}</small>}
                                   </span>
                                 ) : (
                                   <span className="muted">—</span>
-                                )}
-                              </td>
-                              <td>
-                                {editable ? (
-                                  <Select
-                                    className="attendance-status-select"
-                                    value={statusValue}
-                                    onChange={(event) => setRowEdit(row, { status: event.target.value })}
-                                    options={statuses.map((status) => ({ value: status, label: status }))}
-                                    aria-label={`حالة ${row.name}`}
-                                  />
-                                ) : (
-                                  <Badge tone={statusTone(statusValue)}>{statusValue}</Badge>
                                 )}
                               </td>
                               <td>
@@ -1249,6 +1405,14 @@ export default function AttendancePage() {
                         title="تصدير التقرير المجمّع PDF (خلاصة الشركات والإدارات والموظفين)"
                       >
                         <FileText size={16} /> تصدير PDF
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => shareReport()}
+                        title="إرسال ملخص التقرير عبر واتساب"
+                      >
+                        <MessageCircle size={16} /> إرسال عبر واتساب
                       </button>
                       <button type="button" className="secondary-btn" onClick={toggleAllCompanies}>
                         {allExpanded ? "طي الكل" : "توسيع الكل"}
@@ -1425,7 +1589,7 @@ export default function AttendancePage() {
                 <div className="attendance-report-list">
                   {report.companies.map((company) => {
                     const open = Boolean(expanded[company.company]);
-                    const companyTone = company.byStatus["غير متواجد"] || company.byStatus["غير موجود"] || company.byStatus["غائب"] ? "bad" : "info";
+                    const companyTone = company.byStatus["غير متواجد"] || company.byStatus["غائب"] ? "bad" : "info";
                     return (
                       <section key={company.company} className="table-card attendance-company-card">
                         <div className="attendance-company-head">
@@ -1450,6 +1614,14 @@ export default function AttendancePage() {
                                 </span>
                               ))}
                             </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-btn attendance-export-btn"
+                            onClick={() => shareReport(company.company)}
+                            title={`إرسال تقرير ${company.company} عبر واتساب`}
+                          >
+                            <MessageCircle size={14} /> واتساب
                           </button>
                           <button
                             type="button"
@@ -1486,6 +1658,14 @@ export default function AttendancePage() {
                                         {status}: <b>{formatNumber(department.byStatus[status] || 0)}</b>
                                       </span>
                                     ))}
+                                    <button
+                                      type="button"
+                                      className="secondary-btn attendance-export-btn"
+                                      onClick={() => shareReport(company.company, department.department)}
+                                      title={`إرسال تقرير ${department.department} عبر واتساب`}
+                                    >
+                                      <MessageCircle size={14} /> واتساب
+                                    </button>
                                     <button
                                       type="button"
                                       className="secondary-btn attendance-export-btn"
@@ -1547,7 +1727,7 @@ export default function AttendancePage() {
                                                     {worker.presence || worker.status}
                                                   </Badge>
                                                   <small className="muted">
-                                                    متواجد {formatNumber(worker.presentDays || 0)} · إجازة {formatNumber(worker.leaveDays || 0)} · غائب {formatNumber(worker.absentDays || 0)} · غير موجود {formatNumber(worker.missingDays || 0)} من {formatNumber(worker.periodDays || 0)}
+                                                    متواجد {formatNumber(worker.presentDays || 0)} · إجازة {formatNumber(worker.leaveDays || 0)} · غائب {formatNumber(worker.absentDays || 0)} · غير متواجد {formatNumber(worker.notPresentDays ?? worker.missingDays ?? 0)} من {formatNumber(worker.periodDays || 0)}
                                                   </small>
                                                 </div>
                                               ) : (

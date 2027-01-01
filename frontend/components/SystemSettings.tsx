@@ -8,6 +8,7 @@ import {
   Database,
   HardDrive,
   KeyRound,
+  List,
   LogOut,
   Palette,
   RefreshCw,
@@ -65,6 +66,8 @@ import {
   TextInput,
 } from "@/components/ui";
 
+const DEFAULT_ATTENDANCE_SHIFTS = ["الوردية الأولى", "الوردية الثانية", "الوردية الثالثة"];
+
 const FEATURE_LABELS: Record<string, { label: string; hint: string }> = {
   bedRotations: { label: "تناوب الأسرّة", hint: "جدولة تناوب السكان على الأسرّة وتنفيذها" },
   auditLog: { label: "سجل العمليات", hint: "تسجيل كل إجراء إداري في النظام" },
@@ -83,10 +86,24 @@ const PORTAL_LABELS: Record<string, { label: string; hint: string }> = {
 const SETTINGS_TABS = [
   { id: "general", label: "المؤسسة والتشغيل", icon: Building2 },
   { id: "policies", label: "السياسات والخصائص", icon: ShieldCheck },
+  { id: "lookups", label: "القوائم المنسدلة", icon: List },
   { id: "appearance", label: "المظهر والرسائل", icon: Palette },
   { id: "profile", label: "الملف الشخصي", icon: UserRound },
   { id: "system", label: "النظام والجهاز", icon: Smartphone },
 ] as const;
+
+const LOOKUP_GROUPS = [
+  { key: "companies", label: "الشركات والجهات", hint: "قائمة الشركة / المتعهد في نموذج الموظف" },
+  { key: "departments", label: "الإدارات", hint: "قائمة الإدارة في نموذج الموظف" },
+  { key: "jobTitles", label: "المسميات الوظيفية", hint: "قائمة المسمى الوظيفي" },
+  { key: "dutyTypes", label: "أنواع الدوام", hint: "قائمة نوع الدوام (شرح الدورة)" },
+  { key: "shiftTables", label: "جداول الدوام", hint: "قائمة نظام الدوام (الجدول/الكود)" },
+  { key: "originalHousings", label: "السكن الأصلي", hint: "قائمة السكن الأصلي" },
+  { key: "serviceTypes", label: "أنواع الخدمة", hint: "قائمة نوع الخدمة" },
+  { key: "transportTypes", label: "تصنيف النقل", hint: "قائمة نوع النقل" },
+] as const;
+
+type LookupKey = (typeof LOOKUP_GROUPS)[number]["key"];
 
 type Draft = {
   orgName: string;
@@ -101,6 +118,8 @@ type Draft = {
   smsTemplates: { stage: string; done: string; rejected: string };
   portals: { guests: boolean; employees: boolean; contractors: boolean; subcontractors: boolean };
   features: Record<string, boolean>;
+  attendanceShifts: string[];
+  lookups: Record<LookupKey, string[]>;
 };
 
 function toDraft(settings?: Settings | null): Draft {
@@ -126,6 +145,12 @@ function toDraft(settings?: Settings | null): Draft {
       subcontractors: settings?.portals?.subcontractors !== false,
     },
     features: { ...(settings?.features || {}) },
+    attendanceShifts: Array.isArray(settings?.attendanceShifts) && settings.attendanceShifts.length
+      ? [...settings.attendanceShifts]
+      : [...DEFAULT_ATTENDANCE_SHIFTS],
+    lookups: Object.fromEntries(
+      LOOKUP_GROUPS.map((group) => [group.key, [...(settings?.lookups?.[group.key] || [])]]),
+    ) as Record<LookupKey, string[]>,
   };
 }
 
@@ -138,6 +163,8 @@ export default function SystemSettings() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [serverUrl, setServerUrl] = useState("");
+  const [newShift, setNewShift] = useState("");
+  const [newLookupValues, setNewLookupValues] = useState<Record<string, string>>({});
   const [pinDraft, setPinDraft] = useState(["", ""]);
   const [pinStatus, setPinStatus] = useState("");
   const [smsAvailable, setSmsAvailable] = useState(false);
@@ -327,6 +354,11 @@ export default function SystemSettings() {
   }
 
   async function save() {
+    const cleanedShifts = Array.from(new Set(draft.attendanceShifts.map((shift) => shift.trim()).filter(Boolean)));
+    if (!cleanedShifts.length) {
+      setError("يجب إبقاء وردية واحدة على الأقل في قائمة الورديات");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -343,6 +375,13 @@ export default function SystemSettings() {
         smsTemplates: draft.smsTemplates,
         portals: draft.portals,
         features: draft.features,
+        attendanceShifts: cleanedShifts,
+        lookups: Object.fromEntries(
+          LOOKUP_GROUPS.map((group) => [
+            group.key,
+            Array.from(new Set((draft.lookups[group.key] || []).map((value) => value.trim()).filter(Boolean))),
+          ]),
+        ) as Settings["lookups"],
       });
       await reload();
       setDirty(false);
@@ -448,6 +487,88 @@ export default function SystemSettings() {
               </button>
             ))}
           </div>
+
+          {tab === "lookups" && (
+            <>
+              <Alert tone="info">
+                جداول القوائم المنسدلة في نموذج إضافة الموظف — أضف أو عدّل أو احذف القيم هنا ثم احفظ الإعدادات لتظهر في كل الأجهزة.
+              </Alert>
+              {LOOKUP_GROUPS.map((group) => (
+                <section className="form-panel" key={group.key}>
+                  <SectionTitle title={group.label} hint={group.hint} />
+                  <div className="stack-lg">
+                    {(draft.lookups[group.key] || []).map((value, index) => (
+                      <div className="inline-field" key={index}>
+                        <TextInput
+                          value={value}
+                          disabled={readOnly}
+                          onChange={(event) => {
+                            const next = [...(draft.lookups[group.key] || [])];
+                            next[index] = event.target.value;
+                            update({ lookups: { ...draft.lookups, [group.key]: next } });
+                          }}
+                          aria-label={`قيمة ${group.label}`}
+                        />
+                        <button
+                          type="button"
+                          className="icon-plain danger"
+                          title={`حذف من ${group.label}`}
+                          disabled={readOnly}
+                          onClick={() =>
+                            update({
+                              lookups: {
+                                ...draft.lookups,
+                                [group.key]: (draft.lookups[group.key] || []).filter((_, itemIndex) => itemIndex !== index),
+                              },
+                            })
+                          }
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    ))}
+                    <div className="inline-field">
+                      <TextInput
+                        value={newLookupValues[group.key] || ""}
+                        disabled={readOnly}
+                        onChange={(event) => setNewLookupValues((prev) => ({ ...prev, [group.key]: event.target.value }))}
+                        onKeyDown={(event) => {
+                          if (event.key !== "Enter") return;
+                          event.preventDefault();
+                          const name = (newLookupValues[group.key] || "").trim();
+                          if (!name) return;
+                          if ((draft.lookups[group.key] || []).some((item) => item.trim().toLowerCase() === name.toLowerCase())) {
+                            setError("هذه القيمة موجودة مسبقاً في القائمة");
+                            return;
+                          }
+                          update({ lookups: { ...draft.lookups, [group.key]: [...(draft.lookups[group.key] || []), name] } });
+                          setNewLookupValues((prev) => ({ ...prev, [group.key]: "" }));
+                        }}
+                        placeholder={`قيمة جديدة في ${group.label}`}
+                      />
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        disabled={readOnly || !(newLookupValues[group.key] || "").trim()}
+                        onClick={() => {
+                          const name = (newLookupValues[group.key] || "").trim();
+                          if (!name) return;
+                          if ((draft.lookups[group.key] || []).some((item) => item.trim().toLowerCase() === name.toLowerCase())) {
+                            setError("هذه القيمة موجودة مسبقاً في القائمة");
+                            return;
+                          }
+                          update({ lookups: { ...draft.lookups, [group.key]: [...(draft.lookups[group.key] || []), name] } });
+                          setNewLookupValues((prev) => ({ ...prev, [group.key]: "" }));
+                        }}
+                      >
+                        إضافة
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              ))}
+            </>
+          )}
 
           {tab === "appearance" && (
             <>
@@ -613,6 +734,72 @@ export default function SystemSettings() {
             </p>
           </section>
 
+          <section className="form-panel">
+            <SectionTitle title="ورديات التحضير" hint="خيارات نوع الوردية في شاشة التحضير اليومي — إضافة وتعديل وحذف" />
+            <div className="stack-lg">
+              {draft.attendanceShifts.map((shift, index) => (
+                <div className="inline-field" key={index}>
+                  <TextInput
+                    value={shift}
+                    disabled={readOnly}
+                    onChange={(event) => {
+                      const next = [...draft.attendanceShifts];
+                      next[index] = event.target.value;
+                      update({ attendanceShifts: next });
+                    }}
+                    placeholder="اسم الوردية"
+                    aria-label={`اسم ال${shift || "وردية"}`}
+                  />
+                  <button
+                    type="button"
+                    className="icon-plain danger"
+                    title="حذف الوردية"
+                    disabled={readOnly || draft.attendanceShifts.length <= 1}
+                    onClick={() => update({ attendanceShifts: draft.attendanceShifts.filter((_, itemIndex) => itemIndex !== index) })}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+              ))}
+              <div className="inline-field">
+                <TextInput
+                  value={newShift}
+                  disabled={readOnly}
+                  onChange={(event) => setNewShift(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      const name = newShift.trim();
+                      if (name && !draft.attendanceShifts.some((shift) => shift.trim().toLowerCase() === name.toLowerCase())) {
+                        update({ attendanceShifts: [...draft.attendanceShifts, name] });
+                        setNewShift("");
+                      }
+                    }
+                  }}
+                  placeholder="اسم وردية جديدة — مثال: الوردية الرابعة"
+                />
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  disabled={readOnly || !newShift.trim()}
+                  onClick={() => {
+                    const name = newShift.trim();
+                    if (!name) return;
+                    if (draft.attendanceShifts.some((shift) => shift.trim().toLowerCase() === name.toLowerCase())) {
+                      setError("هذه الوردية موجودة مسبقاً في القائمة");
+                      return;
+                    }
+                    update({ attendanceShifts: [...draft.attendanceShifts, name] });
+                    setNewShift("");
+                  }}
+                >
+                  إضافة وردية
+                </button>
+              </div>
+              <p className="muted small-text">تُحفظ الورديات مع حفظ الإعدادات، وتظهر مباشرة في شاشة التحضير اليومي على كل الأجهزة.</p>
+            </div>
+          </section>
+
           <section className="form-panel emergency-admin">
             <SectionTitle
               title="وضع الطوارئ"
@@ -749,7 +936,7 @@ export default function SystemSettings() {
             </>
           )}
 
-          {canManage && ["general", "policies", "appearance"].includes(tab) && (
+          {canManage && ["general", "policies", "lookups", "appearance"].includes(tab) && (
             <div className="settings-save-bar">
               <span>{dirty ? "لديك تغييرات غير محفوظة" : "كل التغييرات محفوظة"}</span>
               <div className="row-actions">

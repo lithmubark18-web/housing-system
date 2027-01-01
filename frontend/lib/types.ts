@@ -19,7 +19,9 @@ export type User = {
   contractorId?: string | null;
   contractorName?: string;
   companyName?: string;
+  companyNames?: string[];
   department?: string;
+  departments?: string[];
   housingType?: string | null;
   isActive?: boolean;
   mustChangePassword?: boolean;
@@ -104,14 +106,16 @@ export type Resident = {
   createdAt?: string;
   updatedAt?: string;
   isAssigned?: boolean;
+  hasHousing?: boolean;
+  housingLevel?: "bed" | "room" | "building" | "none" | string;
+  buildingName?: string;
+  roomName?: string;
+  bedLabel?: string;
+  location?: string;
   attendanceStatus?: string;
   dutyStatus?: string;
   dutyInfo?: { status: string; day: number | null; cycle: number };
   isHousingService?: boolean;
-  location?: string;
-  buildingName?: string;
-  roomName?: string;
-  bedLabel?: string;
   age?: number | null;
   dutyLabel?: string;
   onRemovalCall?: boolean;
@@ -343,6 +347,17 @@ export type Settings = {
   smsTemplates?: { stage?: string; done?: string; rejected?: string };
   portals?: { guests?: boolean; employees?: boolean; contractors?: boolean; subcontractors?: boolean };
   features?: Record<string, boolean>;
+  attendanceShifts?: string[];
+  lookups?: {
+    companies?: string[];
+    departments?: string[];
+    jobTitles?: string[];
+    dutyTypes?: string[];
+    shiftTables?: string[];
+    originalHousings?: string[];
+    serviceTypes?: string[];
+    transportTypes?: string[];
+  };
 };
 
 export type Bootstrap = {
@@ -468,7 +483,7 @@ export type AttendanceReport = {
 
 /* --------------------- تحضير المتواجدين اليومي (v2.3) --------------------- */
 
-export type AttendanceStatus = "متواجد" | "إجازة" | "غائب" | "غير موجود";
+export type AttendanceStatus = "متواجد" | "إجازة" | "غائب" | "غير متواجد";
 
 export type AttendanceStatusCounts = Record<string, number>;
 
@@ -480,6 +495,7 @@ export type AttendanceSummary = {
   onLeave: number;
   absent: number;
   missing: number;
+  notPresent?: number;
 };
 
 export type AttendanceWorkerReport = {
@@ -489,6 +505,7 @@ export type AttendanceWorkerReport = {
   department: string;
   location?: string;
   isHoused?: boolean;
+  shift?: string;
   homeLocation?: string;
   dutyStatus?: string;
   dutyLabel?: string;
@@ -498,6 +515,7 @@ export type AttendanceWorkerReport = {
   leaveDays?: number;
   absentDays?: number;
   missingDays?: number;
+  notPresentDays?: number;
   status: string;
   note: string;
 };
@@ -553,6 +571,9 @@ export type AttendanceRow = {
   homeLocation: string;
   dutyStatus: string;
   dutyLabel?: string;
+  suggestedStatus?: string;
+  shift?: string;
+  housingLevel?: "bed" | "room" | "building" | "none" | string;
   isHoused: boolean;
   isNonHoused: boolean;
   buildingId?: string | null;
@@ -568,6 +589,7 @@ export type AttendanceRow = {
   leaveDays?: number;
   absentDays?: number;
   missingDays?: number;
+  notPresentDays?: number;
   status: string;
   note: string;
   marked: boolean;
@@ -590,10 +612,14 @@ export type AttendancePage = {
   report: AttendanceDailyReport;
   statuses: string[];
   defaultStatus: string;
+  restDefaultStatus?: string;
+  shifts?: string[];
   canManage: boolean;
   scope: "all" | "department" | "contractor" | string;
   scopeCompany?: string;
+  scopeCompanies?: string[];
   scopeDepartment?: string;
+  scopeDepartments?: string[];
   updatedAt?: string | null;
 };
 
@@ -602,11 +628,51 @@ export type AttendanceRecord = {
   date: string;
   residentId: string;
   status: string;
+  shift?: string;
   note?: string;
   markedBy?: string;
   markedByUsername?: string;
   markedById?: string;
   markedAt?: string;
+};
+
+/* ------------------------- دليل الشركات والجهات ------------------------- */
+
+export type EntityCompany = {
+  name: string;
+  workerCount: number;
+  housedCount: number;
+  unhousedCount: number;
+  bedCount: number;
+  departments: Array<{ name: string; count: number }>;
+  buildings: Array<{ name: string; count: number }>;
+};
+
+export type EntityContractor = {
+  id?: string;
+  name: string;
+  type?: string;
+  kind: "contractor" | "subcontractor" | string;
+  department?: string;
+  status?: string;
+  contactPhone?: string;
+  contactEmail?: string;
+  workerCount: number;
+  capacity?: number;
+  buildingNames?: string[];
+};
+
+export type EntitiesDirectory = {
+  companies: EntityCompany[];
+  contractors: EntityContractor[];
+  totals: {
+    companies: number;
+    contractors: number;
+    subcontractors: number;
+    workers: number;
+    housedWorkers: number;
+  };
+  generatedAt?: string;
 };
 
 /* ---------------------------- وضع الطوارئ (v2.3) --------------------------- */

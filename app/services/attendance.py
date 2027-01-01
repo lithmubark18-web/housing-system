@@ -2,7 +2,7 @@
 
 كل العمال (الساكنون وغير المسكنين، موظفو الشركات وعمال المتعهدين) يظهرون
 افتراضياً بحالة «متواجد» في أي يوم بلا سجل محفوظ، ويمكن لصاحب الصلاحية
-تغيير الحالة إلى «إجازة» / «غائب» / «غير موجود» مع ملاحظة اختيارية.
+تغيير الحالة إلى «إجازة» / «غائب» / «غير متواجد» مع ملاحظة اختيارية.
 
 السجلات تُحفظ في قائمة `attendanceRecords` بشكل سجل لكل (تاريخ + عامل)،
 وتُعرض في تقرير مجمّع حسب الشركة ثم موقع السكن. نطاق الرؤية والتعديل:
@@ -38,8 +38,10 @@ from app.services.housing import (
     room_by_id,
 )
 
-ATTENDANCE_STATUSES: tuple[str, ...] = ("متواجد", "إجازة", "غائب", "غير موجود")
+ATTENDANCE_STATUSES: tuple[str, ...] = ("متواجد", "إجازة", "غائب", "غير متواجد")
 DEFAULT_ATTENDANCE_STATUS = "متواجد"
+# الحالة الافتراضية لأيام الراحة حسب الدوام الدوري (قابلة للتعديل يدوياً).
+REST_DAY_DEFAULT_STATUS = "غير متواجد"
 
 _STATUS_ALIASES: dict[str, str] = {
     "متواجد": "متواجد",
@@ -51,10 +53,14 @@ _STATUS_ALIASES: dict[str, str] = {
     "leave": "إجازة",
     "غائب": "غائب",
     "absent": "غائب",
-    "غير موجود": "غير موجود",
-    "غيرموجود": "غير موجود",
-    "مفقود": "غير موجود",
-    "missing": "غير موجود",
+    "غير موجود": "غير متواجد",
+    "غيرموجود": "غير متواجد",
+    "مفقود": "غير متواجد",
+    "missing": "غير متواجد",
+    "غير متواجد": "غير متواجد",
+    "غيرمتواجد": "غير متواجد",
+    "not present": "غير متواجد",
+    "absent without leave": "غير متواجد",
 }
 
 
@@ -65,8 +71,22 @@ def normalize_attendance_status(value: Any) -> str:
         # إزالة التشكيل/الهمزات البسيطة في «إجازة/اجازة» وما شابه.
         mapped = _STATUS_ALIASES.get(key.replace("أ", "ا").replace("إ", "ا"))
     if not mapped:
-        raise ServiceError("حالة التحضير غير معروفة — القيم المتاحة: متواجد، إجازة، غائب، غير موجود")
+        raise ServiceError("حالة التحضير غير معروفة — القيم المتاحة: متواجد، إجازة، غائب، غير متواجد")
     return mapped
+
+
+DEFAULT_SHIFT_OPTIONS: tuple[str, ...] = ("الوردية الأولى", "الوردية الثانية", "الوردية الثالثة")
+
+
+def shift_options(data: dict[str, Any]) -> list[str]:
+    """خيارات الورديات من إعدادات المدير مع قيم افتراضية ثابتة."""
+    settings = data.get("settings") if isinstance(data.get("settings"), dict) else {}
+    raw = settings.get("attendanceShifts")
+    if isinstance(raw, list):
+        values = [clean_str(item) for item in raw if clean_str(item)]
+        if values:
+            return values[:30]
+    return list(DEFAULT_SHIFT_OPTIONS)
 
 
 def attendance_date(value: Any = "") -> str:
@@ -112,10 +132,23 @@ def _location_parts(data: dict[str, Any], resident: dict[str, Any]) -> dict[str,
     building = building_by_id(data, resident.get("buildingId")) if resident.get("buildingId") else None
     if not building and room:
         building = building_by_id(data, room.get("buildingId"))
-    building_name = clean_str((building or {}).get("name"))
-    room_name = clean_str((room or {}).get("name"))
-    bed_label = clean_str((bed or {}).get("label"))
-    is_housed = bool(resident.get("bedId"))
+    building_name = clean_str((building or {}).get("name")) or clean_str(resident.get("buildingName"))
+    room_name = clean_str((room or {}).get("name")) or clean_str(resident.get("roomName"))
+    bed_label = clean_str((bed or {}).get("label")) or clean_str(resident.get("bedLabel"))
+    has_bed = bool(resident.get("bedId"))
+    has_room = bool(resident.get("roomId"))
+    has_building = bool(resident.get("buildingId"))
+    # يُعتبر مسكّناً على مستوى المبنى/الغرفة/السرير؛ فالربط بالغرفة أو المبنى وحده
+    # تسكين جزئي يجب إظهار اسمه بدل تصنيف العامل «غير مسكن» خطأً.
+    is_housed = has_bed or has_room or has_building
+    if has_bed:
+        housing_level = "bed"
+    elif has_room:
+        housing_level = "room"
+    elif has_building:
+        housing_level = "building"
+    else:
+        housing_level = "none"
     if is_housed:
         parts = [part for part in (building_name, room_name, bed_label) if part]
         location = " • ".join(parts) or "غير مسكن"
@@ -128,6 +161,7 @@ def _location_parts(data: dict[str, Any], resident: dict[str, Any]) -> dict[str,
         "buildingName": building_name,
         "roomName": room_name,
         "bedLabel": bed_label,
+        "housingLevel": housing_level,
         "location": location,
         "isHoused": is_housed,
     }
@@ -146,13 +180,22 @@ def _saved_records_for_day(data: dict[str, Any], day: str) -> dict[str, dict[str
     return saved
 
 
-def _status_of(record: dict[str, Any] | None) -> str:
+def _default_status_for(resident: dict[str, Any], day: Any) -> str:
+    """الحالة الافتراضية حسب الدوام الدوري: راحة → غير متواجد، غير ذلك → متواجد."""
+    try:
+        current = duty_status(resident, day)
+    except Exception:
+        current = ""
+    return REST_DAY_DEFAULT_STATUS if current == "إجازة" else DEFAULT_ATTENDANCE_STATUS
+
+
+def _status_of(record: dict[str, Any] | None, default_status: str = DEFAULT_ATTENDANCE_STATUS) -> str:
     if not record:
-        return DEFAULT_ATTENDANCE_STATUS
+        return default_status
     try:
         return normalize_attendance_status(record.get("status"))
     except ServiceError:
-        return DEFAULT_ATTENDANCE_STATUS
+        return default_status
 
 
 def _count_by_status(rows: list[dict[str, Any]]) -> dict[str, int]:
@@ -197,7 +240,8 @@ def _report_worker(row: dict[str, Any]) -> dict[str, Any]:
         "presentDays": int(row.get("presentDays") or 0),
         "leaveDays": int(row.get("leaveDays") or 0),
         "absentDays": int(row.get("absentDays") or 0),
-        "missingDays": int(row.get("missingDays") or 0),
+        "missingDays": int(row.get("missingDays") or row.get("notPresentDays") or 0),
+        "notPresentDays": int(row.get("notPresentDays") or row.get("missingDays") or 0),
         "status": str(row.get("status") or DEFAULT_ATTENDANCE_STATUS),
         "note": clean_str(row.get("note")),
     }
@@ -333,6 +377,11 @@ def attendance_payload(
             or clean_str(resident.get("contractorName"))
             or "غير محدد"
         )
+        duty_value = duty_status(resident, on_day)
+        # الحالة الافتراضية المقترحة قبل تدخل المختص: مداوم → متواجد، راحة دورية → غير متواجد.
+        suggested_status = (
+            REST_DAY_DEFAULT_STATUS if duty_value == "إجازة" else DEFAULT_ATTENDANCE_STATUS
+        )
         base_row: dict[str, Any] = {
             "residentId": resident_id,
             "id": resident_id,
@@ -346,7 +395,10 @@ def attendance_payload(
             "serviceType": clean_str(resident.get("serviceType")),
             "baseStatus": clean_str(resident.get("baseStatus")),
             "homeLocation": clean_str(resident.get("originalHousing")) or clean_str(resident.get("birthPlace")),
-            "dutyStatus": duty_status(resident, on_day),
+            "dutyStatus": duty_value,
+            "suggestedStatus": suggested_status,
+            "shift": clean_str((record or {}).get("shift")),
+            "housingLevel": location.get("housingLevel") or "none",
             "dutyLabel": (
                 f"{int_value(resident.get('dutyWorkDays'))} / {int_value(resident.get('dutyRestDays'))}"
                 if (int_value(resident.get("dutyWorkDays")) + int_value(resident.get("dutyRestDays"))) > 0
@@ -367,7 +419,10 @@ def attendance_payload(
             counts = {status: 0 for status in ATTENDANCE_STATUSES}
             cursor = start_day
             while cursor <= end_day:
-                counts[_status_of(day_records.get(cursor.isoformat()))] += 1
+                counts[_status_of(
+                    day_records.get(cursor.isoformat()),
+                    _default_status_for(resident, cursor),
+                )] += 1
                 cursor += timedelta(days=1)
             present_days = counts["متواجد"]
             # في وضع الفترة: متواجد إذا حضر كل أيام الفترة، وغير متواجد إذا غاب/كان في إجازة أي يوم.
@@ -383,7 +438,8 @@ def attendance_payload(
                 "presentDays": present_days,
                 "leaveDays": counts["إجازة"],
                 "absentDays": counts["غائب"],
-                "missingDays": counts["غير موجود"],
+                "missingDays": counts["غير متواجد"],
+                "notPresentDays": counts["غير متواجد"],
                 "note": clean_str((last_record or {}).get("note")),
                 "marked": bool(marked_records),
                 "markedBy": clean_str((last_record or {}).get("markedBy")),
@@ -392,7 +448,8 @@ def attendance_payload(
             })
         else:
             base_row.update({
-                "status": _status_of(record),
+                "status": _status_of(record, suggested_status),
+                "shift": clean_str((record or {}).get("shift")),
                 "note": clean_str((record or {}).get("note")),
                 "marked": bool(record),
                 "markedBy": clean_str((record or {}).get("markedBy")),
@@ -430,17 +487,24 @@ def attendance_payload(
         "present": by_status.get("متواجد", 0),
         "onLeave": by_status.get("إجازة", 0),
         "absent": by_status.get("غائب", 0),
-        "missing": by_status.get("غير موجود", 0),
+        "missing": by_status.get("غير متواجد", 0),
+        "notPresent": by_status.get("غير متواجد", 0),
     }
     department = department_manager_scope(user, roles)
     scope = "contractor" if contract_scoped else ("department" if department is not None else "all")
     can_manage = can_manage_attendance(user, roles)
-    scoped_department = clean_str(user.get("department")) if department is not None else ""
-    scoped_company = (
-        clean_str(user.get("companyName"))
-        if department is not None and department_company_scope(user, roles)
-        else ""
+    scoped_departments = (
+        [clean_str(x) for x in (user.get("departments") or [user.get("department")]) if clean_str(x)]
+        if department is not None
+        else []
     )
+    scoped_companies = (
+        [clean_str(x) for x in (user.get("companyNames") or [user.get("companyName")]) if clean_str(x)]
+        if department is not None and department_company_scope(user, roles)
+        else []
+    )
+    scoped_department = scoped_departments[0] if scoped_departments else ""
+    scoped_company = scoped_companies[0] if scoped_companies else ""
 
     return {
         "date": date_text,
@@ -456,10 +520,14 @@ def attendance_payload(
         "report": _build_report(rows),
         "statuses": list(ATTENDANCE_STATUSES),
         "defaultStatus": DEFAULT_ATTENDANCE_STATUS,
+        "restDefaultStatus": REST_DAY_DEFAULT_STATUS,
+        "shifts": shift_options(data),
         "canManage": can_manage,
         "scope": scope,
         "scopeCompany": scoped_company,
         "scopeDepartment": scoped_department,
+        "scopeCompanies": scoped_companies,
+        "scopeDepartments": scoped_departments,
         "updatedAt": max(marked_stamps) if marked_stamps else None,
     }
 
@@ -487,8 +555,15 @@ def save_attendance(
     actor_name = clean_str(actor.get("name")) or clean_str(actor.get("username"))
     actor_username = clean_str(actor.get("username")) or actor_name
     stamp = now_iso()
+    # وردية واحدة للدفعة كلها؛ يمكن أيضاً تمرير وردية لكل سجل عند الحاجة.
+    batch_shift = clean_str(payload.get("shift"))[:60]
+    allowed_shifts = set(shift_options(data))
+    if batch_shift and allowed_shifts and batch_shift not in allowed_shifts:
+        # لا نرفض وردية جديدة كتبها المستخدم، لكن نقصّها فقط؛ الخيارات تُدار من الإعدادات.
+        batch_shift = batch_shift[:60]
     touched: dict[tuple[str, str], dict[str, Any]] = {}
     counts = {status: 0 for status in ATTENDANCE_STATUSES}
+    shifts_used: set[str] = set()
 
     for raw in records:
         if not isinstance(raw, dict):
@@ -500,6 +575,9 @@ def save_attendance(
             raise ServiceError("أحد العمال المحددين خارج نطاقك — لا يمكنك تعديل حضوره", 403)
         status = normalize_attendance_status(raw.get("status"))
         note = clean_str(raw.get("note"))[:300]
+        shift = clean_str(raw.get("shift"))[:60] or batch_shift
+        if shift:
+            shifts_used.add(shift)
         key = (date_text, resident_id)
         existing = touched.get(key)
         if existing is None:
@@ -516,6 +594,8 @@ def save_attendance(
             existing["date"] = date_text
             existing["status"] = status
             existing["note"] = note
+            if shift:
+                existing["shift"] = shift
             existing["markedBy"] = actor_name
             existing["markedByUsername"] = actor_username
             existing["markedById"] = identity
@@ -527,6 +607,7 @@ def save_attendance(
                 "residentId": resident_id,
                 "status": status,
                 "note": note,
+                "shift": shift,
                 "markedBy": actor_name,
                 "markedByUsername": actor_username,
                 "markedById": identity,
@@ -546,6 +627,7 @@ def save_attendance(
             "date": date_text,
             "count": len(touched),
             "byStatus": counts,
+            "shifts": sorted(shifts_used),
         },
     )
     from app.core.housing_scope import scoped_data

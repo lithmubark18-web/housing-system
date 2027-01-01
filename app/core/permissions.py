@@ -28,6 +28,25 @@ def _canonical_housing_type(value: Any) -> str | None:
     return None
 
 
+def _string_list(value: Any) -> list[str]:
+    """توحيد قيمة نصية أو قائمة إلى قائمة نصوص نظيفة بدون تكرار."""
+    if value is None:
+        return []
+    raw = value if isinstance(value, (list, tuple, set)) else [value]
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        key = text.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(text)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # كتالوج الصلاحيات — نفس معرّفات التطبيق الحالي مع صلاحيات إضافية للنسخة الجديدة.
 # ---------------------------------------------------------------------------
@@ -81,6 +100,9 @@ ROLE_DEFAULT_PERMISSIONS: dict[str, list[str]] = {
     "r_visitor": ["operations.view", "requests.visitor"],
     "r_contractor": ["contractor.portal"],
     "r_admin": list(PERMISSION_IDS),
+    # مستعرض عام: يرى كل الإدارات والشركات والتقارير وله صلاحية التحضير الكلي
+    # بنفس صلاحيات مدير النظام (حساب عرض/تحضير شامل دون إدارة المستخدمين بالضرورة).
+    "r_viewer": list(PERMISSION_IDS),
     "r_dept_manager": [
         "dashboard.view",
         "operations.view",
@@ -128,6 +150,13 @@ SYSTEM_ROLES: list[dict[str, Any]] = [
         "permissionIds": ROLE_DEFAULT_PERMISSIONS["r_admin"],
     },
     {
+        "id": "r_viewer",
+        "name": "مستعرض عام",
+        "description": "عرض شامل لكل تحضيرات الإدارات والشركات والتقارير مع إمكانية التحضير الكلي بصلاحيات مدير النظام",
+        "isSystem": True,
+        "permissionIds": ROLE_DEFAULT_PERMISSIONS["r_viewer"],
+    },
+    {
         "id": "r_dept_manager",
         "name": "مدير إدارة المتعهد/المقاول",
         "description": "ادارة المتعهد/المقاول — اعتماد طلباته قبل مشرف الأمن",
@@ -151,6 +180,8 @@ ROLE_DEFAULT_BY_ROLE: dict[str, str] = {
     "housingSupervisor": "r_housing",
     "deptManager": "r_dept_manager",
     "deptAttendance": "r_dept_attendance",
+    "viewer": "r_viewer",
+    "generalViewer": "r_viewer",
 }
 
 ROLE_LABELS: dict[str, str] = {
@@ -161,6 +192,8 @@ ROLE_LABELS: dict[str, str] = {
     "contractor": "متعهد/مقاول",
     "deptManager": "مدير إدارة المتعهد/المقاول",
     "deptAttendance": "مسؤول تحضير الإدارة",
+    "viewer": "مستعرض عام",
+    "generalViewer": "مستعرض عام",
 }
 
 
@@ -189,7 +222,7 @@ def permissions_for_role(role: dict[str, Any] | None) -> set[str]:
 def effective_permissions(user: dict[str, Any], roles: Iterable[dict[str, Any]]) -> list[str]:
     role = role_for(user, roles)
     role_id = role.get("id") if role else default_role_id(user)
-    if role_id == "r_admin":
+    if role_id in {"r_admin", "r_viewer"}:
         return list(PERMISSION_IDS)
 
     # مراقب السكن يحصل على قائمة مغلقة؛ لا تسمح الصلاحيات الإضافية للمستخدم
@@ -238,6 +271,8 @@ def public_user(user: dict[str, Any], roles: Iterable[dict[str, Any]]) -> dict[s
         "contractorName": user.get("contractorName", ""),
         "companyName": user.get("companyName", ""),
         "department": user.get("department", ""),
+        "companyNames": _string_list(user.get("companyNames")) or ([user.get("companyName")] if user.get("companyName") else []),
+        "departments": _string_list(user.get("departments")) or ([user.get("department")] if user.get("department") else []),
         "housingType": housing_type,
         "isActive": user.get("isActive", True) is not False,
         "mustChangePassword": bool(user.get("mustChangePassword")),

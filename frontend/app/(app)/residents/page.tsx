@@ -168,6 +168,7 @@ export default function ResidentsPage() {
   const [query, setQuery] = useState("");
   const [buildingId, setBuildingId] = useState("");
   const [roomId, setRoomId] = useState("");
+  const [companyFilter, setCompanyFilter] = useState("");
   const [status, setStatus] = useState("");
   const [serviceType, setServiceType] = useState("");
   const [assignment, setAssignment] = useState("all");
@@ -268,12 +269,14 @@ export default function ResidentsPage() {
     const rows = (data.residents || []).filter((resident) => {
       if (buildingId && resident.buildingId !== buildingId) return false;
       if (roomId && resident.roomId !== roomId) return false;
+      if (companyFilter && (resident.company || "") !== companyFilter) return false;
       if (serviceType && resident.serviceType !== serviceType) return false;
       if (assignment === "yes" && !resident.bedId) return false;
       if (assignment === "no" && resident.bedId) return false;
       if (status) {
         if (status === "غير مسكن") {
-          if (resident.bedId) return false;
+          const hasHousing = resident.hasHousing ?? Boolean(resident.bedId || resident.roomId || resident.buildingId);
+          if (hasHousing) return false;
         } else {
           const current = resident.attendanceStatus || "";
           if (current !== status) return false;
@@ -293,7 +296,7 @@ export default function ResidentsPage() {
       const valueB = key === "employeeCode" ? b.employeeCode || "" : key === "company" ? b.company || "" : b.name || "";
       return valueA.localeCompare(valueB, "ar") * direction;
     });
-  }, [data, query, buildingId, roomId, serviceType, assignment, status, sort]);
+  }, [data, query, buildingId, roomId, companyFilter, serviceType, assignment, status, sort]);
 
   const total = filtered.length;
   const pages = Math.max(1, Math.ceil(total / pageSize));
@@ -317,6 +320,67 @@ export default function ResidentsPage() {
     }
     return Array.from(values).sort().map((value) => ({ value, label: value }));
   }, [data]);
+
+  const companyOptions = useMemo(() => {
+    const values = new Set<string>();
+    for (const resident of data?.residents || []) {
+      const company = (resident.company || "").trim();
+      if (company) values.add(company);
+    }
+    return Array.from(values).sort((a, b) => a.localeCompare(b, "ar")).map((value) => ({ value, label: value }));
+  }, [data]);
+
+  // قوائم منسدلة لنموذج الموظف: من إعدادات النظام (lookups) أو مشتقة من البيانات الحالية.
+  const lookupLists = useMemo(() => {
+    const settingsLookups = data?.settings?.lookups;
+    const distinct = (getter: (resident: Resident) => string | undefined) => {
+      const values = new Set<string>();
+      for (const resident of data?.residents || []) {
+        const value = (getter(resident) || "").trim();
+        if (value && value !== "غير محدد") values.add(value);
+      }
+      return Array.from(values).sort((a, b) => a.localeCompare(b, "ar"));
+    };
+    const pick = (saved: string[] | undefined, derived: string[]) =>
+      Array.isArray(saved) && saved.length ? saved : derived;
+    return {
+      companies: pick(settingsLookups?.companies, [
+        ...new Set([
+          ...distinct((r) => r.company),
+          ...(data?.contractors || []).map((contractor) => (contractor.name || "").trim()).filter(Boolean),
+        ]),
+      ]),
+      departments: pick(settingsLookups?.departments, [
+        ...new Set([
+          ...distinct((r) => r.department),
+          ...(data?.contractors || []).map((contractor) => (contractor.department || "").trim()).filter(Boolean),
+        ]),
+      ]),
+      jobTitles: pick(settingsLookups?.jobTitles, distinct((r) => r.jobTitle)),
+      dutyTypes: pick(settingsLookups?.dutyTypes, distinct((r) => r.shift)),
+      shiftTables: pick(settingsLookups?.shiftTables, distinct((r) => r.shiftTable)),
+      originalHousings: pick(settingsLookups?.originalHousings, distinct((r) => r.originalHousing)),
+      serviceTypes: pick(settingsLookups?.serviceTypes, distinct((r) => r.serviceType)),
+      transportTypes: pick(settingsLookups?.transportTypes, distinct((r) => r.transportType)),
+    };
+  }, [data]);
+
+  function lookupSelectOptions(values: string[], current?: string) {
+    const options = values.map((value) => ({ value, label: value }));
+    const currentValue = (current || "").trim();
+    if (currentValue && !options.some((option) => option.value === currentValue)) {
+      options.push({ value: currentValue, label: currentValue });
+    }
+    return options;
+  }
+
+  // رقم البطاقة وتاريخ/مكان الميلاد لعمال المتعهدين والمقاولين فقط:
+  // تظهر عند الارتباط بجهة مخزّن أو اختيار شركة مطابقة لاسم متعهد/مقاول.
+  const isContractorContext = Boolean(
+    draft.contractorId ||
+      ((draft.company || "").trim() &&
+        (data?.contractors || []).some((contractor) => contractor.name === (draft.company || "").trim())),
+  );
 
   function notify(message: string) {
     setNotice(message);
@@ -612,6 +676,12 @@ export default function ResidentsPage() {
             options={roomsFor(buildingId).map((room) => ({ value: room.id, label: room.name }))}
           />
           <Select
+            value={companyFilter}
+            onChange={(event) => { setCompanyFilter(event.target.value); setPage(1); }}
+            placeholder="كل الشركات"
+            options={companyOptions}
+          />
+          <Select
             value={status}
             onChange={(event) => { setStatus(event.target.value); setPage(1); }}
             placeholder="كل الحالات"
@@ -831,33 +901,68 @@ export default function ResidentsPage() {
             <TextInput value={draft.employeeCode} onChange={(event) => setField("employeeCode", event.target.value)} />
           </Field>
           <Field label="المسمى الوظيفي">
-            <TextInput value={draft.jobTitle} onChange={(event) => setField("jobTitle", event.target.value)} />
+            <Select
+              value={draft.jobTitle}
+              onChange={(event) => setField("jobTitle", event.target.value)}
+              placeholder="اختر المسمى الوظيفي"
+              options={lookupSelectOptions(lookupLists.jobTitles, draft.jobTitle)}
+            />
           </Field>
-          <Field label="رقم البطاقة">
-            <TextInput value={draft.cardNumber} onChange={(event) => setField("cardNumber", event.target.value)} />
-          </Field>
+          {isContractorContext && (
+            <Field label="رقم البطاقة" required hint="مطلوب لعمال المتعهدين والمقاولين فقط">
+              <TextInput value={draft.cardNumber} onChange={(event) => setField("cardNumber", event.target.value)} />
+            </Field>
+          )}
           <Field label="الشركة / المتعهد">
-            <TextInput value={draft.company} onChange={(event) => setField("company", event.target.value)} />
+            <Select
+              value={draft.company}
+              onChange={(event) => setField("company", event.target.value)}
+              placeholder="اختر الشركة"
+              options={lookupSelectOptions(lookupLists.companies, draft.company)}
+            />
           </Field>
           <Field label="الإدارة">
-            <TextInput value={draft.department} onChange={(event) => setField("department", event.target.value)} />
+            <Select
+              value={draft.department}
+              onChange={(event) => setField("department", event.target.value)}
+              placeholder="اختر الإدارة"
+              options={lookupSelectOptions(lookupLists.departments, draft.department)}
+            />
           </Field>
           <Field label="نوع الخدمة">
             <Select
               value={draft.serviceType}
               onChange={(event) => setField("serviceType", event.target.value)}
               placeholder="اختر"
-              options={serviceOptions.length ? serviceOptions : [{ value: "سكن", label: "سكن" }, { value: "نقل", label: "نقل" }, { value: "أخرى", label: "أخرى" }]}
+              options={lookupSelectOptions(
+                lookupLists.serviceTypes.length ? lookupLists.serviceTypes : ["سكن", "نقل", "أخرى"],
+                draft.serviceType,
+              )}
             />
           </Field>
           <Field label="نوع الدوام">
-            <TextInput value={draft.shift} onChange={(event) => setField("shift", event.target.value)} placeholder="مثال: 6 أسابيع عمل / 3 راحة" />
+            <Select
+              value={draft.shift}
+              onChange={(event) => setField("shift", event.target.value)}
+              placeholder="اختر نوع الدوام"
+              options={lookupSelectOptions(lookupLists.dutyTypes, draft.shift)}
+            />
           </Field>
           <Field label="نظام الدوام (الجدول)">
-            <TextInput value={draft.shiftTable || ""} onChange={(event) => setField("shiftTable", event.target.value)} placeholder="مثال: YCSR-C-YCSR-C" />
+            <Select
+              value={draft.shiftTable || ""}
+              onChange={(event) => setField("shiftTable", event.target.value)}
+              placeholder="اختر جدول الدوام"
+              options={lookupSelectOptions(lookupLists.shiftTables, draft.shiftTable)}
+            />
           </Field>
           <Field label="نوع النقل">
-            <TextInput value={draft.transportType} onChange={(event) => setField("transportType", event.target.value)} />
+            <Select
+              value={draft.transportType}
+              onChange={(event) => setField("transportType", event.target.value)}
+              placeholder="اختر نوع النقل"
+              options={lookupSelectOptions(lookupLists.transportTypes, draft.transportType)}
+            />
           </Field>
           <Field label="وقت الانصراف">
             <TextInput value={draft.departureTime || ""} onChange={(event) => setField("departureTime", event.target.value)} placeholder="مثال: 16:00" />
@@ -873,24 +978,22 @@ export default function ResidentsPage() {
           <Field label="الجوال">
             <TextInput value={draft.phone} onChange={(event) => setField("phone", event.target.value)} />
           </Field>
-          <Field label="تاريخ الميلاد">
-            <TextInput type="date" value={draft.birthDate ? draft.birthDate.slice(0, 10) : ""} onChange={(event) => setField("birthDate", event.target.value)} />
-          </Field>
-          <Field label="مكان الميلاد">
-            <TextInput value={draft.birthPlace} onChange={(event) => setField("birthPlace", event.target.value)} />
-          </Field>
-          <Field label="السكن الأصلي" hint="مثال: الحديدة، الزحيفي، الولي، تعز">
-            <TextInput value={draft.originalHousing} onChange={(event) => setField("originalHousing", event.target.value)} />
-          </Field>
-          <Field label="الجهة المرتبطة (شركة / متعهد / مقاول)" hint="تغييرها يحدّث الشركة والإدارة تلقائياً">
+          {isContractorContext && (
+            <>
+              <Field label="تاريخ الميلاد" required hint="مطلوب لعمال المتعهدين والمقاولين فقط">
+                <TextInput type="date" value={draft.birthDate ? draft.birthDate.slice(0, 10) : ""} onChange={(event) => setField("birthDate", event.target.value)} />
+              </Field>
+              <Field label="مكان الميلاد" required>
+                <TextInput value={draft.birthPlace} onChange={(event) => setField("birthPlace", event.target.value)} />
+              </Field>
+            </>
+          )}
+          <Field label="السكن الأصلي" hint="قائمة تُدار من إعدادات النظام — القيم الحالية محفوظة">
             <Select
-              value={draft.contractorId}
-              onChange={(event) => setField("contractorId", event.target.value)}
-              placeholder="بدون جهة"
-              options={(data.contractors || []).map((contractor) => ({
-                value: contractor.id,
-                label: contractor.contractorClass ? `${contractor.name} (${contractor.contractorClass})` : contractor.name,
-              }))}
+              value={draft.originalHousing}
+              onChange={(event) => setField("originalHousing", event.target.value)}
+              placeholder="اختر السكن الأصلي"
+              options={lookupSelectOptions(lookupLists.originalHousings, draft.originalHousing)}
             />
           </Field>
           <Field label="أيام العمل في الدورة">
